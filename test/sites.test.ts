@@ -1,6 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sign } from '../src/server/sites/gofile.js';
 import { Sites } from '../src/server/sites/index.js';
 import { onefichier } from '../src/server/sites/onefichier.js';
@@ -112,7 +113,7 @@ describe('sites', () => {
     server.close();
   });
 
-  it('keeps the link when several connections make a download break off, and goes on with one', async () => {
+  it('keeps the link when several connections make a download break off, and goes on with fewer', async () => {
     let links = 0;
     let angry = false;
     const open = new Set<http.ServerResponse>();
@@ -144,6 +145,57 @@ describe('sites', () => {
     await start({ sites: [pages(async () => ({ url: `${origin}/${++links}`, headers: {} }))] });
     await add(call, [`${site.url}/page/a.bin`]);
     await status('done');
+    expect(links).toBe(1);
+    expect(sha(kd!.read('sam', 'a.bin'))).toBe(sha(site.data));
+    server.close();
+  });
+
+  it('does not blame the site when aria2 was stuck', async () => {
+    let links = 0;
+    let refuse = false;
+    let most = 0;
+    const open = new Set<http.ServerResponse>();
+    const server = http.createServer((req, res) => {
+      const [, from, to] = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? 'bytes=0-')!;
+      if (req.headers.range === 'bytes=0-0') refuse = false;
+      if (refuse) return void res.writeHead(403).end();
+      const data = site.data.subarray(Number(from), to ? Number(to) + 1 : undefined);
+      res.writeHead(req.headers.range ? 206 : 200, {
+        'content-length': data.length,
+        'accept-ranges': 'bytes',
+        ...(req.headers.range ? { 'content-range': `bytes ${from}-${Number(from) + data.length - 1}/${site.data.length}` } : {}),
+      });
+      open.add(res);
+      most = Math.max(most, open.size);
+      res.on('close', () => open.delete(res));
+      res.write(data.subarray(0, 100_000));
+      setTimeout(() => res.end(data.subarray(100_000)), 3000);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await start({ sites: [pages(async () => ({ url: `${origin}/${++links}`, headers: {} }))] });
+    const aria2 = Number(execFileSync('pgrep', ['-P', String(process.pid), 'aria2c']));
+    await add(call, [`${site.url}/page/a.bin`]);
+    await until(() => files(call), ([file]) => file!.done > 0);
+
+    process.kill(aria2, 'SIGSTOP');
+    refuse = true;
+    for (const res of open) res.destroy();
+    // Longer than two questions without an answer, which are one line in the log.
+    await new Promise((resolve) => setTimeout(resolve, 22_000));
+    most = 0;
+    process.kill(aria2, 'SIGCONT');
+
+    await status('done');
+    const lines = log.mock.calls.map(([line]) => String(line));
+    log.mockRestore();
+    expect(lines.map((line) => /^aria2 (does not answer|answers again)|broke off/.exec(line)?.[0])).toEqual([
+      'aria2 does not answer',
+      'aria2 answers again',
+      'broke off',
+    ]);
+    expect(most).toBeGreaterThan(1);
     expect(links).toBe(1);
     expect(sha(kd!.read('sam', 'a.bin'))).toBe(sha(site.data));
     server.close();
