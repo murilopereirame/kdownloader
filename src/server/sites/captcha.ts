@@ -52,4 +52,6 @@ export const datanodes: Site = {
   },
   // The next page starts the file by itself, after its countdown and the captcha.
   buttons: ['#method_free'],
+  // Several are for Premium. More of them make a free download break off.
+  connections: 1,
 };
