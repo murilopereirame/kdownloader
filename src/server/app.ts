@@ -4,11 +4,12 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import type { Role, SessionView, Settings } from '../shared/types.js';
 import { type Auth, SESSION_DAYS, type User } from './auth.js';
-import type { Downloads, NewFile } from './downloads.js';
+import type { Downloads, NewFile, UnpackChoice } from './downloads.js';
 import { UserError } from './errors.js';
 import { extractLinks } from './names.js';
 import type { Network, NewRoute } from './network.js';
 import { checkLinks } from './probe.js';
+import type { Unpacker } from './unpack.js';
 
 const COOKIE = 'kd_session';
 const MAX_LINKS = 500;
@@ -34,10 +35,11 @@ export interface Services {
   auth: Auth;
   network: Network;
   downloads: Downloads;
+  unpacker: Unpacker;
   webDir: string | null;
 }
 
-export async function buildApp({ auth, network, downloads, webDir }: Services): Promise<FastifyInstance> {
+export async function buildApp({ auth, network, downloads, unpacker, webDir }: Services): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: 1024 * 1024, ajv: { customOptions: { removeAdditional: false } } });
   await app.register(cookie);
   app.decorateRequest('user', null as unknown as User);
@@ -130,12 +132,15 @@ export async function buildApp({ auth, network, downloads, webDir }: Services): 
         return checkLinks(network, links, routeId);
       },
     );
-    api.post<{ Body: { folder: string; items: (NewFile & { routeId: number })[] } }>(
+    api.post<{ Body: UnpackChoice & { folder: string; items: (NewFile & { routeId: number })[] } }>(
       '/api/downloads',
       {
         schema: {
           body: object({
             folder: text(500, 0),
+            unpack: { type: 'boolean' },
+            password: text(500, 0),
+            deleteArchives: { type: 'boolean' },
             items: {
               type: 'array',
               minItems: 1,
@@ -156,7 +161,39 @@ export async function buildApp({ auth, network, downloads, webDir }: Services): 
           if (!network.exists(routeId)) throw new UserError('That route no longer exists.');
           return { file: { url, name, size }, routeId };
         });
-        downloads.add(request.user, items, request.body.folder);
+        downloads.add(request.user, items, request.body.folder, request.body);
+        return { ok: true };
+      },
+    );
+    api.post<{ Params: { id: number }; Body: { text: string } }>(
+      '/api/downloads/:id/parts',
+      { schema: { params, body: object({ text: text(500_000) }) } },
+      async (request) => {
+        const routeId = downloads.routeOf(request.user, request.params.id);
+        const links = extractLinks(request.body.text);
+        if (!links.length) throw new UserError('No links found. They start with http:// or https://.');
+        if (links.length > MAX_LINKS) throw new UserError(`Add at most ${MAX_LINKS} links at a time.`);
+        const checked = await checkLinks(network, links, routeId);
+        const bad = checked.find((link) => link.error);
+        if (bad) throw new UserError(`${bad.name}: ${bad.error}`);
+        downloads.addParts(request.user, request.params.id, checked);
+        return { ok: true };
+      },
+    );
+    api.post<{ Params: { id: number }; Body: { password: string } }>(
+      '/api/downloads/:id/unpack',
+      { schema: { params, body: object({ password: text(500, 0) }) } },
+      async (request) => {
+        downloads.unpack(request.user, request.params.id, request.body.password);
+        return { ok: true };
+      },
+    );
+    api.get('/api/passwords', async (request) => unpacker.passwords(request.user.id));
+    api.put<{ Body: { passwords: string[] } }>(
+      '/api/passwords',
+      { schema: { body: object({ passwords: { type: 'array', maxItems: 1000, items: text(500) } }) } },
+      async (request) => {
+        unpacker.savePasswords(request.user.id, request.body.passwords);
         return { ok: true };
       },
     );

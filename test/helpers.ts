@@ -19,13 +19,17 @@ export async function fileSite(size = 6 * 1024 * 1024, rate = Infinity) {
   const data = randomBytes(size);
   const sockets = new Set<Socket>();
   const requests: { path: string; range: string | undefined; agent: string | undefined }[] = [];
-  const site = { data, requests, rate, port: 0, url: '', connections: 0, close: () => {} };
+  /** Other files, by path. Everything else gets the random data. */
+  const extra = new Map<string, Buffer>();
+  const site = { data, extra, requests, rate, port: 0, url: '', connections: 0, close: () => {} };
   const server = http.createServer(async (req, res) => {
     requests.push({ path: req.url!, range: req.headers.range, agent: req.headers['user-agent'] });
     if (req.url === '/ip') return void res.end(JSON.stringify({ ip: '203.0.113.7', city: 'Amsterdam', country: 'NL' }));
     if (req.url === '/page') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<p>hi</p>');
     if (req.url === '/moved') return void res.writeHead(302, { location: '/real%20name.bin' }).end();
     if (req.url === '/gone') return void res.writeHead(404).end();
+    const data = extra.get(req.url!) ?? site.data;
+    const size = data.length;
     const match = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
     const start = match ? Number(match[1]) : 0;
     const end = match?.[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
@@ -208,11 +212,18 @@ export async function kdownloader(options: { vpns?: VpnConfig[]; ipCheckUrl?: st
 
 export type Call = ReturnType<Awaited<ReturnType<typeof kdownloader>>['client']>;
 
-export async function add(call: Call, urls: string[], routeId: number | null = null, folder = '') {
+export async function add(call: Call, urls: string[], routeId: number | null = null, folder = '', choice = {}) {
   const checked = await call('POST', '/api/check', { text: urls.join('\n'), routeId });
   if (checked.status !== 200) throw new Error(JSON.stringify(checked.body));
   const items = checked.body.map(({ url, name, size, routeId }: any) => ({ url, name, size, routeId }));
-  const added = await call('POST', '/api/downloads', { folder, items });
+  const added = await call('POST', '/api/downloads', {
+    folder,
+    items,
+    unpack: false,
+    password: '',
+    deleteArchives: false,
+    ...choice,
+  });
   if (added.status !== 200) throw new Error(JSON.stringify(added.body));
   return checked.body;
 }

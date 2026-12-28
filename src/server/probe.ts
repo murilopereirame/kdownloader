@@ -1,6 +1,7 @@
 import { interceptors, request } from 'undici';
 import type { CheckedLink } from '../shared/types.js';
-import { groupParts, safeName } from './names.js';
+import { groupParts } from '../shared/parts.js';
+import { safeName } from './names.js';
 import { type Network, RouteUnavailable } from './network.js';
 
 /** Sites from the plan that hand out files through their own pages. */

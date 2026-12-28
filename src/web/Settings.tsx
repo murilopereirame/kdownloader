@@ -397,6 +397,48 @@ function Password() {
   );
 }
 
+function ArchivePasswords() {
+  const { data, error: loadError } = useLoad<string[]>('/passwords');
+  const [text, setText] = useState('');
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  useEffect(() => {
+    if (data) setText(data.join('\n'));
+  }, [data]);
+  return (
+    <Section
+      title="Archive passwords"
+      about="Tried one after the other when an archive is locked. A password that worked is added by itself."
+      error={loadError ?? error}
+    >
+      <form
+        className="panel pair padded"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const passwords = text.split('\n').map((line) => line.replace(/\r$/, '')).filter(Boolean);
+          void run(() => api('PUT', '/passwords', { passwords })).then(setSaved);
+        }}
+      >
+        <label className="grow">
+          One on each line
+          <textarea
+            rows={4}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              setSaved(false);
+            }}
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        </label>
+        <IconButton type="submit" icon="check" label="Save archive passwords" kind="primary" disabled={busy || !data} />
+        <span className="muted" role="status">{saved && 'Saved'}</span>
+      </form>
+    </Section>
+  );
+}
+
 function AdminSettings({ me }: { me: number }) {
   const { data: routes, error, reload } = useLoad<RouteView[]>('/routes');
   return (
@@ -414,6 +456,7 @@ export function SettingsPage({ user }: { user: NonNullable<SessionView['user']> 
     <>
       <h1>Settings</h1>
       {user.role === 'admin' && <AdminSettings me={user.id} />}
+      <ArchivePasswords />
       <Password />
     </>
   );
