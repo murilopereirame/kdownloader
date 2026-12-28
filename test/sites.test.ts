@@ -116,9 +116,11 @@ describe('sites', () => {
     let links = 0;
     let angry = false;
     const open = new Set<http.ServerResponse>();
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
       const [, from, to] = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? 'bytes=0-')!;
       const check = req.headers.range === 'bytes=0-0';
+      // aria2 closes its first request and asks again when it goes on. A site may see that close a bit late.
+      if (!check && open.size) await new Promise((resolve) => setTimeout(resolve, 100));
       if (check) angry = false;
       else if (open.size) {
         angry = true;
