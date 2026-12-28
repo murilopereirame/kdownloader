@@ -16,6 +16,8 @@ const PATHS = {
   check: 'M4 10.5l4 4 8-9',
   close: 'M5 5l10 10M15 5L5 15',
   unpack: 'M3 4h14v4H3zM4.5 8v8h11V8M10 10v4M8 12.5l2 2 2-2',
+  captcha: 'M4 3h12v14H4zM7 10l2.2 2.4L13 8',
+  key: 'M7 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 10h6v3M14 10v2',
   signout: 'M8 4H4v12h4M8 10h8M13 7l3 3-3 3',
   signin: 'M4 10h12M11 5l5 5-5 5',
 } as const;
@@ -46,6 +48,24 @@ export const Problem = ({ children }: { children: ReactNode }) =>
       {children}
     </p>
   ) : null;
+
+interface PasswordFieldProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  required?: boolean;
+  autoFocus?: boolean;
+  /** Takes the free space in a row. */
+  grow?: boolean;
+}
+
+/** For passwords that come with a link or an archive. They stay readable, because they get copied and shared anyway. */
+export const PasswordField = ({ label, onChange, grow, ...rest }: PasswordFieldProps) => (
+  <label className={grow ? 'grow' : undefined}>
+    {label}
+    <input {...rest} onChange={(e) => onChange(e.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={500} />
+  </label>
+);
 
 interface DialogProps {
   title: string;

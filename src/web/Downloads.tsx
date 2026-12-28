@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DownloadsView, FileView, PackageView } from '../shared/types.js';
 import { api, useAction, useLoad } from './api.js';
-import { bytes, duration } from './format.js';
-import { Dialog, Icon, IconButton, Problem } from './ui.js';
+import { Captcha } from './Captcha.js';
+import { bytes, clock, duration } from './format.js';
+import { Dialog, Icon, IconButton, PasswordField, Problem } from './ui.js';
 
 type Group = 'Active' | 'Waiting' | 'Done';
 const TABS = ['All', 'Active', 'Waiting', 'Done'] as const;
@@ -42,8 +43,19 @@ function summarize({ files, route, folder, missing, unpack }: PackageView): Summ
     const detail = speed && known ? `About ${duration(left / speed)} left` : `${count('active')} running`;
     return { ...base, running: true, group: 'Active', status: speed ? `${bytes(speed)}/s` : 'Connecting', detail };
   }
+  if (count('preparing')) return { ...base, running: true, group: 'Active', status: 'Getting the link', detail: 'Asking the site for the file' };
+  const locked = files.find((file) => file.status === 'password');
+  if (locked) return { ...base, attention: true, group: 'Waiting', status: 'Link needs a password', detail: locked.error ?? '' };
+  if (count('captcha')) {
+    const many = count('captcha') > 1 ? `${count('captcha')} files` : 'The site';
+    return { ...base, attention: true, group: 'Waiting', status: 'Solve a captcha', detail: `${many} ${count('captcha') > 1 ? 'wait' : 'waits'} for you` };
+  }
   if (count('waiting_route')) {
     return { ...base, attention: true, running: true, group: 'Waiting', status: `${route} is down`, detail: 'Goes on when it is back' };
+  }
+  const later = files.find((file) => file.status === 'waiting_site');
+  if (later) {
+    return { ...base, running: true, group: 'Waiting', status: later.error ?? 'The site wants a break', detail: `Tries again at ${clock(later.retryAt!)}` };
   }
   if (count('queued')) return { ...base, running: true, group: 'Waiting', status: 'Queued', detail: 'Waiting for a free place' };
   if (count('failed')) {
@@ -64,6 +76,14 @@ function fileStatus(file: FileView): string {
       return percent ? `Paused at ${percent}` : 'Paused';
     case 'waiting_route':
       return 'Waiting for the route';
+    case 'preparing':
+      return 'Getting the link';
+    case 'password':
+      return file.error ?? 'Needs its password';
+    case 'captcha':
+      return 'Needs a captcha';
+    case 'waiting_site':
+      return `${file.error}. Tries again at ${clock(file.retryAt!)}`;
     case 'failed':
       return file.error ?? 'Failed';
     default:
@@ -87,7 +107,7 @@ function Parts({ files }: { files: FileView[] }) {
   );
 }
 
-type Ask = 'remove' | 'parts' | 'unpack';
+type Ask = 'remove' | 'parts' | 'unpack' | 'captcha' | 'password';
 
 function Row({ pack, onChange, onAsk }: { pack: PackageView; onChange: () => Promise<void>; onAsk: (what: Ask) => void }) {
   const [open, setOpen] = useState(false);
@@ -126,6 +146,12 @@ function Row({ pack, onChange, onAsk }: { pack: PackageView; onChange: () => Pro
           <p>{detail}</p>
         </div>
         <div className="actions">
+          {files.some((file) => file.status === 'captcha') && (
+            <IconButton icon="captcha" label={`Solve the captcha for ${pack.name}`} kind="primary" onClick={() => onAsk('captcha')} />
+          )}
+          {files.some((file) => file.status === 'password') && (
+            <IconButton icon="key" label={`Enter the link password for ${pack.name}`} kind="primary" onClick={() => onAsk('password')} />
+          )}
           {canAdd && <IconButton icon="plus" label={`Add parts to ${pack.name}`} onClick={() => onAsk('parts')} />}
           {canUnpack && <IconButton icon="unpack" label={`Unpack ${pack.name}`} onClick={() => onAsk('unpack')} />}
           {!downloaded && (
@@ -191,10 +217,11 @@ function RemoveDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: (
 
 function PartsDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: () => void; onDone: () => Promise<void> }) {
   const [text, setText] = useState('');
+  const [password, setPassword] = useState('');
   const { busy, error, run } = useAction();
   const save = () =>
     void run(async () => {
-      await api('POST', `/downloads/${pack.id}/parts`, { text });
+      await api('POST', `/downloads/${pack.id}/parts`, { text, password });
       await onDone();
       onClose();
     });
@@ -213,6 +240,31 @@ function PartsDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: ()
         <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="https://" required autoFocus />
         <span className="hint">They use the same route as the rest: {pack.route}. A part that failed gets the new link.</span>
       </label>
+      <PasswordField label="Link password, if any" value={password} onChange={setPassword} />
+    </Dialog>
+  );
+}
+
+function LinkPasswordDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: () => void; onDone: () => Promise<void> }) {
+  const [password, setPassword] = useState('');
+  const { busy, error, run } = useAction();
+  const save = () =>
+    void run(async () => {
+      await api('POST', `/downloads/${pack.id}/link-password`, { password });
+      await onDone();
+      onClose();
+    });
+  return (
+    <Dialog
+      title={`Password for ${pack.name}`}
+      onClose={onClose}
+      onSubmit={save}
+      submit={{ icon: 'key', label: 'Use this password' }}
+      busy={busy}
+      error={error}
+    >
+      <p>The site asks for it before it gives out the file.</p>
+      <PasswordField label="Link password" value={password} onChange={setPassword} required autoFocus />
     </Dialog>
   );
 }
@@ -263,6 +315,11 @@ export function Downloads() {
   const paused = packages.some((pack) => pack.files.some((file) => file.status === 'paused'));
   const speed = packages.reduce((total, pack) => total + sum(pack.files, 'speed'), 0);
   const shown = packages.filter((_, i) => tab === 'All' || groups[i]!.group === tab);
+  const captchas = (packages.find((pack) => pack.id === asking?.pack.id)?.files ?? []).filter((file) => file.status === 'captcha');
+  const solved = asking?.what === 'captcha' && !captchas.length;
+  useEffect(() => {
+    if (solved) setAsking(null);
+  }, [solved]);
   const all = (verb: 'pause' | 'resume') =>
     void action.run(async () => {
       await api('POST', `/downloads/${verb}`);
@@ -312,8 +369,12 @@ export function Downloads() {
           </p>
         </>
       )}
+      {asking?.what === 'captcha' && captchas[0] && (
+        <Captcha key={captchas[0].id} file={captchas[0]} left={captchas.length} onClose={() => setAsking(null)} onDone={reload} />
+      )}
       {asking?.what === 'remove' && <RemoveDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
       {asking?.what === 'parts' && <PartsDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
+      {asking?.what === 'password' && <LinkPasswordDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
       {asking?.what === 'unpack' && <UnpackDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
     </>
   );

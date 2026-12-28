@@ -116,8 +116,8 @@ nav a[aria-current] { background: var(--navy-raised); color: #fff; font-weight: 
 .parts > span > span { display: block; height: 100%; background: #74879a; }
 .parts .active > span { background: #3d6bf0; }
 .parts .done > span { background: #22303e; }
-.parts .failed, .parts .waiting_route { background: #e07a1f; }
-.parts .failed > span, .parts .waiting_route > span { background: #9a4400; }
+.parts .failed, .parts .waiting_route, .parts .captcha, .parts .password { background: #e07a1f; }
+.parts .failed > span, .parts .waiting_route > span, .parts .captcha > span, .parts .password > span { background: #9a4400; }
 .list ul { list-style: none; }
 .list li { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 9px 0; border-top: 1px solid var(--ground); font-size: 15px; }
 .list li .name { flex: 3 1 220px; min-width: 0; overflow-wrap: anywhere; }
@@ -158,11 +158,18 @@ dialog::backdrop { background: rgb(22 32 43 / 0.55); }
 dialog form, .sign-in form { display: flex; flex-direction: column; gap: 16px; }
 dialog h2 { overflow-wrap: anywhere; }
 .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
+dialog.captcha { width: calc(100vw - 32px); max-width: 1180px; height: calc(100vh - 32px); max-height: 960px; padding: 20px; }
+dialog.captcha[open] { display: flex; flex-direction: column; gap: 14px; }
+.captcha p { overflow-wrap: anywhere; }
+.screen { flex: 1; min-height: 0; position: relative; display: grid; place-items: start center; overflow: hidden; background: var(--ground); border: 1px solid var(--edge); border-radius: 6px; }
+.screen canvas { max-width: 100%; max-height: 100%; touch-action: none; }
+.screen p { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--ground); color: var(--muted); }
 .sign-in { min-height: 100vh; padding: 24px; display: grid; place-items: center; background: var(--navy); }
 .sign-in form { width: min(400px, 100%); padding: 28px; background: #fff; border-radius: 10px; }
 
 /* On a phone the menu is a bar at the bottom. */
 @media (max-width: 720px) {
+  dialog.captcha { width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; padding: 12px; border-radius: 0; }
   .shell, .shell.slim { display: block; }
   .shell > header {
     position: fixed; inset: auto 0 0; z-index: 1; height: auto; padding: 4px 8px calc(4px + env(safe-area-inset-bottom));

@@ -2,7 +2,7 @@ import { Agent, type Dispatcher, ProxyAgent, request } from 'undici';
 import http from 'node:http';
 import net from 'node:net';
 import type { RouteType, RouteView, SiteRule } from '../shared/types.js';
-import { SocksBridge } from './bridge.js';
+import { ProxyBridge, viaHttp, viaSocks } from './bridge.js';
 import type { VpnConfig } from './config.js';
 import { DIRECT, type Db } from './db.js';
 import { UserError } from './errors.js';
@@ -46,7 +46,7 @@ const authHeader = (proxy: NonNullable<Proxy>) =>
  * raises RouteUnavailable. Nothing here ever falls back to the normal connection.
  */
 export class Network {
-  #bridges = new Map<number, { bridge: SocksBridge; url: Promise<string> }>();
+  #bridges = new Map<number, { bridge: ProxyBridge; url: Promise<string> }>();
   #dispatchers = new Map<number, Promise<Dispatcher>>();
   #configured: Set<string>;
 
@@ -172,6 +172,18 @@ export class Network {
     return DIRECT;
   }
 
+  /** The proxy of a route as other containers have to be told about it. `null` means the normal connection. */
+  addressOf(id: number): { url: string; username?: string; password?: string } | null {
+    const row = this.#row(id);
+    if (row.type === 'direct') return null;
+    if (!this.#available(row)) throw new RouteUnavailable(`${row.name} is no longer set in docker-compose`);
+    const host = net.isIPv6(row.host!) ? `[${row.host}]` : row.host;
+    return {
+      url: `${row.type === 'socks5' ? 'socks5' : 'http'}://${host}:${row.port}`,
+      ...(row.username ? { username: row.username, password: row.password ?? '' } : {}),
+    };
+  }
+
   async proxyFor(id: number): Promise<Proxy> {
     const row = this.#row(id);
     if (row.type === 'direct') return null;
@@ -180,13 +192,24 @@ export class Network {
     if (row.type !== 'socks5') {
       return { url: `http://${host}:${row.port}`, username: row.username, password: row.password };
     }
-    let entry = this.#bridges.get(id);
+    return { url: await this.#bridge(row), username: null, password: null };
+  }
+
+  /** The same for the browser, which can't log in to a proxy by itself. */
+  async browserProxyFor(id: number): Promise<string | null> {
+    const proxy = await this.proxyFor(id);
+    return proxy?.username ? this.#bridge(this.#row(id)) : (proxy?.url ?? null);
+  }
+
+  #bridge(row: RouteRow): Promise<string> {
+    let entry = this.#bridges.get(row.id);
     if (!entry) {
-      const bridge = new SocksBridge({ host: row.host!, port: row.port!, username: row.username, password: row.password });
+      const target = { host: row.host!, port: row.port!, username: row.username, password: row.password };
+      const bridge = new ProxyBridge(target, row.type === 'socks5' ? viaSocks : viaHttp);
       entry = { bridge, url: bridge.start() };
-      this.#bridges.set(id, entry);
+      this.#bridges.set(row.id, entry);
     }
-    return { url: await entry.url, username: null, password: null };
+    return entry.url;
   }
 
   dispatcherFor(id: number): Promise<Dispatcher> {

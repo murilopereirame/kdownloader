@@ -1,14 +1,18 @@
 import { mkdirSync } from 'node:fs';
 import { rm, rmdir, statfs } from 'node:fs/promises';
 import path from 'node:path';
-import type { DownloadsView, FileStatus, FileView, PackageView, Settings, UnpackStatus } from '../shared/types.js';
+import type { DownloadsView, FileStatus, FileView, PackageView, PageInput, Settings, UnpackStatus } from '../shared/types.js';
 import type { Aria2, Transfer } from './aria2.js';
 import type { User } from './auth.js';
+import type { Browser, BrowserPage } from './browser.js';
 import { type Db, transaction } from './db.js';
 import { UserError } from './errors.js';
 import { archiveOf, belongsTo, groupParts, missingParts, partOf } from '../shared/parts.js';
-import { safeFolder, safeName } from './names.js';
+import { fileNameFrom, safeFolder, safeName } from './names.js';
 import { type Network, RouteUnavailable } from './network.js';
+import { peek } from './probe.js';
+import type { Sites } from './sites/index.js';
+import { type DirectLink, NeedsBrowser, NeedsPassword, SiteError, SiteWait } from './sites/site.js';
 import { freeName, type Unpacker } from './unpack.js';
 
 const DEFAULTS: Settings = { maxActive: 3, connections: 8 };
@@ -24,8 +28,13 @@ const SITE_ERRORS: Record<string, string> = {
   '18': 'Could not create the folder',
   '24': 'The site wants a login',
 };
+/** Codes for trouble on this side, or a site that can't do what's needed. A new link would not help. */
+const LINK_IS_FINE = new Set(['8', '9', '13', '16', '17', '18']);
 const STALL_TICKS = 10;
 const ROUTE_RETRY_MS = 10_000;
+/** A page nobody looks at any more is closed after this time. */
+const PAGE_IDLE_MS = 45_000;
+const MAX_PAGES = 3;
 
 interface FileRow {
   id: number;
@@ -35,6 +44,27 @@ interface FileRow {
   status: FileStatus;
   dir: string;
   route_id: number;
+  total: number;
+  done: number;
+  /** The direct link a page led to last time, as JSON. */
+  link: string | null;
+  /** The password of the link itself, not of an archive in it. */
+  link_password: string | null;
+  /** 1 while the name is made up, because the site only tells it when the download starts. */
+  unnamed: number;
+}
+
+interface PackageRow {
+  id: number;
+  dir: string;
+  own_dir: number;
+  unpack: UnpackStatus;
+}
+
+/** A page that somebody is looking at to solve a captcha. */
+interface Looking {
+  page: BrowserPage;
+  seen: number;
 }
 
 interface Live {
@@ -42,6 +72,8 @@ interface Live {
   speed: number;
   connections: number;
   stalled: number;
+  /** Bytes at the start, for a link that came from a page. */
+  from: number | null;
 }
 
 export interface NewFile {
@@ -49,6 +81,8 @@ export interface NewFile {
   name: string;
   /** Bytes, or 0 when the site didn't say. */
   size: number;
+  linkPassword?: string;
+  unnamed?: boolean;
 }
 
 export interface UnpackChoice {
@@ -57,13 +91,16 @@ export interface UnpackChoice {
   deleteArchives: boolean;
 }
 
-const FILE_ROW = `SELECT f.id, f.package_id, f.url, f.name, f.status, p.dir, p.route_id
+const FILE_ROW = `SELECT f.id, f.package_id, f.url, f.name, f.status, f.total, f.done, f.link, f.link_password, f.unnamed, p.dir, p.route_id
   FROM files f JOIN packages p ON p.id = f.package_id`;
 
 export class Downloads {
   #live = new Map<number, Live>();
   /** Files being started or stopped right now. The scheduler leaves them alone. */
   #busy = new Map<number, Promise<void>>();
+  /** Stops the search for a direct link. */
+  #preparing = new Map<number, AbortController>();
+  #looking = new Map<number, Looking>();
   #timer: NodeJS.Timeout | null = null;
   #ticking: Promise<void> | null = null;
   #lastRouteRetry = 0;
@@ -73,6 +110,8 @@ export class Downloads {
     private aria2: Aria2,
     private network: Network,
     private unpacker: Unpacker,
+    private sites: Sites,
+    private browser: Browser,
     private root: string,
   ) {}
 
@@ -85,13 +124,15 @@ export class Downloads {
     if (this.#timer) clearInterval(this.#timer);
     this.#timer = null;
     await this.#ticking;
+    for (const controller of this.#preparing.values()) controller.abort();
+    await this.browser.stop();
     await Promise.all(this.#busy.values());
   }
 
   /** After a restart no transfer is running, whatever the database says. */
   requeueActive(): void {
     this.#live.clear();
-    this.db.exec(`UPDATE files SET status = 'queued' WHERE status = 'active'`);
+    this.db.exec(`UPDATE files SET status = 'queued' WHERE status IN ('active', 'preparing')`);
   }
 
   settings(): Settings {
@@ -114,20 +155,20 @@ export class Downloads {
   add(user: User, items: { file: NewFile; routeId: number }[], folder: string, choice: UnpackChoice): void {
     const base = path.join(this.userDir(user), ...safeFolder(folder));
     mkdirSync(base, { recursive: true });
-    const clean = items.map(({ file, routeId }) => ({ url: file.url, name: safeName(file.name), size: file.size, routeId }));
+    const clean = items.map(({ file, routeId }) => ({ ...file, name: safeName(file.name), routeId }));
     transaction(this.db, () => {
       const addPackage = this.db.prepare(
         `INSERT INTO packages (user_id, name, dir, own_dir, route_id, unpack, password, delete_archives)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      const addFile = this.db.prepare(`INSERT INTO files (package_id, url, name, total, status) VALUES (?, ?, ?, ?, 'queued')`);
       for (const routeId of new Set(clean.map((item) => item.routeId))) {
         for (const group of groupParts(clean.filter((item) => item.routeId === routeId))) {
           // The parts of an archive have to keep their names, so each set gets its own folder.
           const ownDir = group.items.length > 1 || !!partOf(group.items[0]!.name);
           const names = group.items.map((item) => item.name);
           // The file to open may be the one that's still missing.
-          const unpack = choice.unpack && (archiveOf(names) ?? missingParts(names)) ? 'pending' : 'none';
+          const mayUnpack = group.items.some((item) => item.unnamed) || !!(archiveOf(names) ?? missingParts(names));
+          const unpack = choice.unpack && mayUnpack ? 'pending' : 'none';
           const dir = ownDir ? path.join(base, this.#freeName(base, safeName(group.name))) : base;
           const { lastInsertRowid } = addPackage.run(
             user.id,
@@ -139,10 +180,68 @@ export class Downloads {
             choice.password || null,
             choice.deleteArchives ? 1 : 0,
           );
-          for (const item of group.items) addFile.run(lastInsertRowid, item.url, this.#freeName(dir, item.name), item.size);
+          for (const item of group.items) this.#insert(Number(lastInsertRowid), { ...item, name: this.#freeName(dir, item.name) });
         }
       }
     });
+    void this.tick();
+  }
+
+  #insert(packageId: number, file: NewFile): void {
+    this.db
+      .prepare(`INSERT INTO files (package_id, url, name, total, link_password, unnamed, status) VALUES (?, ?, ?, ?, ?, ?, 'queued')`)
+      .run(packageId, file.url, file.name, file.size, file.linkPassword || null, file.unnamed ? 1 : 0);
+  }
+
+  /** Puts the real name on a file that had none. Until then nothing of it is on disk. */
+  #giveName(row: FileRow, { name, size }: { name: string; size: number }): void {
+    transaction(this.db, () => {
+      const pack = this.db.prepare('SELECT * FROM packages WHERE id = ?').get(row.package_id) as unknown as PackageRow;
+      const files = () =>
+        this.db.prepare('SELECT id, name, unnamed, status FROM files WHERE package_id = ?').all(pack.id) as unknown as Pick<
+          FileRow,
+          'id' | 'name' | 'unnamed' | 'status'
+        >[];
+      const real = safeName(name);
+      const part = partOf(real);
+      if (files().every((file) => file.unnamed)) {
+        // The first name decides on the folder. The parts of an archive get one of their own.
+        const base = pack.own_dir ? path.dirname(pack.dir) : pack.dir;
+        pack.dir = part ? path.join(base, this.#freeName(base, safeName(part.stem))) : base;
+        pack.own_dir = part ? 1 : 0;
+        this.db.prepare('UPDATE packages SET dir = ?, own_dir = ? WHERE id = ?').run(pack.dir, pack.own_dir, pack.id);
+      }
+      // A new link for a part that failed takes its place.
+      const old = files().find((file) => file.id !== row.id && file.status === 'failed' && file.name.toLowerCase() === real.toLowerCase());
+      if (old) this.db.prepare('DELETE FROM files WHERE id = ?').run(old.id);
+      this.db.prepare('UPDATE files SET name = ?, total = ?, unnamed = 0 WHERE id = ?').run(old ? real : this.#freeName(pack.dir, real), size, row.id);
+      const all = files();
+      if (all.some((file) => file.unnamed)) return;
+      // With every name known, files that turn out not to belong together go their own way in the list.
+      groupParts(all.map(({ id, name }) => ({ id, name }))).forEach((group, i) => {
+        const names = group.items.map((file) => file.name);
+        const unpack = pack.unpack === 'pending' && !(archiveOf(names) ?? missingParts(names)) ? 'none' : pack.unpack;
+        if (!i) return void this.db.prepare('UPDATE packages SET name = ?, unpack = ? WHERE id = ?').run(group.name, unpack, pack.id);
+        const { lastInsertRowid } = this.db
+          .prepare(
+            `INSERT INTO packages (user_id, name, dir, own_dir, route_id, unpack, password, delete_archives)
+             SELECT user_id, ?, dir, own_dir, route_id, ?, password, delete_archives FROM packages WHERE id = ?`,
+          )
+          .run(group.name, unpack, pack.id);
+        for (const file of group.items) this.db.prepare('UPDATE files SET package_id = ? WHERE id = ?').run(lastInsertRowid, file.id);
+      });
+    });
+  }
+
+  /** Tries files that wait for the password of their link again, with a new one. */
+  setLinkPassword(user: User, packageId: number, password: string): void {
+    const waiting = this.#rows(user, packageId, `f.status = 'password'`);
+    if (!waiting.length) throw new UserError('No file here waits for a password.', 409);
+    // The rest of the package most likely has the same password.
+    const old = new Set(waiting.map((row) => row.link_password));
+    const save = this.db.prepare('UPDATE files SET link_password = ? WHERE id = ?');
+    for (const row of this.#rows(user, packageId, `f.status != 'done'`)) if (old.has(row.link_password)) save.run(password, row.id);
+    for (const row of waiting) this.#setStatus(row.id, 'queued');
     void this.tick();
   }
 
@@ -173,12 +272,14 @@ export class Downloads {
     }[];
     const files = this.db
       .prepare(
-        `SELECT f.id, f.package_id, f.name, f.url, f.status, f.error, f.total, f.done
+        `SELECT f.id, f.package_id, f.name, f.url, f.status, f.error, f.retry_at AS retryAt, f.unnamed, f.total, f.done
          FROM files f JOIN packages p ON p.id = f.package_id WHERE p.user_id = ? ORDER BY f.id`,
       )
-      .all(user.id) as unknown as (Omit<FileView, 'speed' | 'connections'> & { package_id: number })[];
+      .all(user.id) as unknown as (Omit<FileView, 'speed' | 'connections'> & { package_id: number; unnamed: number })[];
     const byPackage = new Map<number, FileView[]>();
-    for (const { package_id, ...file } of files) {
+    const unnamed = new Set<number>();
+    for (const { package_id, unnamed: noName, ...file } of files) {
+      if (noName) unnamed.add(package_id);
       const live = this.#live.get(file.id);
       const list = byPackage.get(package_id) ?? [];
       list.push({ ...file, speed: live?.speed ?? 0, connections: live?.connections ?? 0 });
@@ -195,7 +296,8 @@ export class Downloads {
           folder: row.dir,
           route: row.route,
           archive: !!archiveOf(names),
-          missing: missingParts(names),
+          // A part may be among the files that have no name yet.
+          missing: unnamed.has(row.id) ? null : missingParts(names),
           unpack: { status: row.unpack, progress: this.unpacker.progress(row.id), error: row.unpack_error },
           files,
         };
@@ -213,7 +315,7 @@ export class Downloads {
   /** Without a package this pauses everything in the person's list. */
   async pause(user: User, packageId?: number): Promise<void> {
     if (packageId !== undefined) this.#ownPackage(user, packageId);
-    const rows = this.#rows(user, packageId, `f.status IN ('queued', 'active', 'waiting_route')`);
+    const rows = this.#rows(user, packageId, `f.status IN ('queued', 'preparing', 'active', 'waiting_route', 'waiting_site', 'captcha', 'password')`);
     for (const row of rows) this.#setStatus(row.id, 'paused');
     await Promise.all(rows.map((row) => this.#stopTransfer(row.id)));
   }
@@ -221,7 +323,7 @@ export class Downloads {
   resume(user: User, packageId?: number): void {
     if (packageId !== undefined) this.#ownPackage(user, packageId);
     // "Resume all" leaves failed files alone. Resuming one download tries them again.
-    const statuses = packageId === undefined ? `f.status = 'paused'` : `f.status IN ('paused', 'failed', 'waiting_route')`;
+    const statuses = packageId === undefined ? `f.status = 'paused'` : `f.status IN ('paused', 'failed', 'waiting_route', 'waiting_site', 'captcha', 'password')`;
     for (const row of this.#rows(user, packageId, statuses)) this.#setStatus(row.id, 'queued');
     void this.tick();
   }
@@ -239,6 +341,8 @@ export class Downloads {
     const names = rows.map((row) => row.name);
     const clean = files.map((file) => ({ ...file, name: safeName(file.name) }));
     for (const file of clean) {
+      // The name shows whether it fits once the download starts.
+      if (file.unnamed) continue;
       if (!belongsTo(file.name, names)) throw new UserError(`${file.name} is not a part of this archive.`);
       const same = rows.find((row) => row.name.toLowerCase() === file.name.toLowerCase());
       if (same && same.status !== 'failed') throw new UserError(`${file.name} is already in the list.`);
@@ -249,12 +353,8 @@ export class Downloads {
     transaction(this.db, () => {
       for (const file of clean) {
         const same = rows.find((row) => row.name.toLowerCase() === file.name.toLowerCase());
-        if (same) this.db.prepare(`UPDATE files SET url = ?, status = 'queued', error = NULL WHERE id = ?`).run(file.url, same.id);
-        else {
-          this.db
-            .prepare(`INSERT INTO files (package_id, url, name, total, status) VALUES (?, ?, ?, ?, 'queued')`)
-            .run(packageId, file.url, file.name, file.size);
-        }
+        if (same) this.db.prepare(`UPDATE files SET url = ?, link = NULL, link_password = ?, status = 'queued', error = NULL WHERE id = ?`).run(file.url, file.linkPassword || null, same.id);
+        else this.#insert(packageId, file);
       }
       // An earlier try may have failed because of what was missing.
       this.db
@@ -301,7 +401,7 @@ export class Downloads {
   }
 
   #setStatus(id: number, status: FileStatus, error: string | null = null): void {
-    this.db.prepare('UPDATE files SET status = ?, error = ? WHERE id = ?').run(status, error, id);
+    this.db.prepare('UPDATE files SET status = ?, error = ?, retry_at = NULL WHERE id = ?').run(status, error, id);
   }
 
   #status(id: number): FileStatus | undefined {
@@ -317,7 +417,20 @@ export class Downloads {
     await running;
   }
 
+  /** Asks the site again after some time, at most a day. */
+  #waitForSite(id: number, message: string, seconds: number): void {
+    this.db
+      .prepare(`UPDATE files SET status = 'waiting_site', error = ?, retry_at = ? WHERE id = ?`)
+      .run(message, Date.now() + Math.min(seconds, 86_400) * 1000, id);
+  }
+
+  #saveLink(id: number, link: DirectLink | null): void {
+    this.db.prepare('UPDATE files SET link = ? WHERE id = ?').run(link && JSON.stringify(link), id);
+  }
+
   #stopTransfer(id: number): Promise<void> {
+    this.#preparing.get(id)?.abort();
+    void this.#looking.get(id)?.page.close();
     return this.#exclusive(id, async () => {
       const live = this.#live.get(id);
       if (!live) return;
@@ -337,6 +450,10 @@ export class Downloads {
   async #tick(): Promise<void> {
     await this.#update();
     await this.#retryRoutes();
+    this.db
+      .prepare(`UPDATE files SET status = 'queued', error = NULL, retry_at = NULL WHERE status = 'waiting_site' AND retry_at <= ?`)
+      .run(Date.now());
+    for (const { page, seen } of this.#looking.values()) if (Date.now() - seen > PAGE_IDLE_MS) void page.close();
     await this.#schedule();
   }
 
@@ -382,8 +499,13 @@ export class Downloads {
     if (this.#live.get(id) !== live) return;
     this.#live.delete(id);
     await this.aria2.forget(live.gid);
-    if (routeDown) this.#setStatus(id, 'waiting_route');
-    else this.#setStatus(id, 'failed', known ?? (transfer.errorMessage?.slice(0, 200) || 'The connection was lost'));
+    if (routeDown) return this.#setStatus(id, 'waiting_route');
+    if (live.from !== null && !LINK_IS_FINE.has(transfer.errorCode ?? '')) {
+      this.#saveLink(id, null);
+      // The link ran out on the way. The page gives a new one.
+      if (transfer.done > live.from) return this.#setStatus(id, 'queued');
+    }
+    this.#setStatus(id, 'failed', known ?? (transfer.errorMessage?.slice(0, 200) || 'The connection was lost'));
   }
 
   /** A dropped VPN often just goes silent, long before aria2 gives up. */
@@ -410,27 +532,168 @@ export class Downloads {
 
   async #schedule(): Promise<void> {
     const { maxActive, connections } = this.settings();
-    const free = maxActive - this.#live.size - this.#busy.size;
+    let free = maxActive - this.#live.size - this.#busy.size;
     if (free <= 0) return;
-    const rows = (this.db.prepare(`${FILE_ROW} WHERE f.status = 'queued' ORDER BY f.id`).all() as unknown as FileRow[])
-      .filter((row) => !this.#busy.has(row.id))
-      .slice(0, free);
-    await Promise.all(rows.map((row) => this.#exclusive(row.id, () => this.#begin(row, connections))));
+    // Files with a link go first, because links from a captcha don't last.
+    const rows = this.db
+      .prepare(`${FILE_ROW} WHERE f.status = 'queued' ORDER BY f.link IS NULL, f.id`)
+      .all() as unknown as FileRow[];
+    const taken = new Set([...this.#live.keys(), ...this.#busy.keys()].map((id) => this.#turn(this.#row(id))));
+    for (const row of rows) {
+      const turn = this.#turn(row);
+      if (free <= 0) break;
+      if (this.#busy.has(row.id) || (turn && taken.has(turn))) continue;
+      taken.add(turn);
+      free--;
+      // Finding a link can take a minute, and the other downloads go on meanwhile.
+      void this.#exclusive(row.id, () => this.#begin(row, connections));
+    }
+  }
+
+  /** Files with the same turn have to go one after the other. */
+  #turn(row: FileRow | undefined): string | null {
+    const site = row && this.sites.for(row.url);
+    return site?.oneAtATime ? `${row!.route_id} ${new URL(row!.url).hostname}` : null;
   }
 
   async #begin(row: FileRow, connections: number): Promise<void> {
     if (this.#status(row.id) !== 'queued') return;
+    const site = this.sites.for(row.url);
+    const controller = new AbortController();
+    this.#preparing.set(row.id, controller);
     try {
+      let link: DirectLink = { url: row.url, headers: {} };
+      if (site) {
+        this.#setStatus(row.id, 'preparing');
+        link = await this.#findLink(row, controller.signal);
+        if (this.#status(row.id) !== 'preparing') return;
+        this.#saveLink(row.id, link);
+        if (row.unnamed && link.file) {
+          this.#giveName(row, link.file);
+          row = this.#row(row.id)!;
+        }
+      }
       const proxy = await this.network.proxyFor(row.route_id);
       mkdirSync(row.dir, { recursive: true });
-      const gid = await this.aria2.add(row.url, row.dir, row.name, connections, proxy);
-      if (this.#status(row.id) !== 'queued') return void (await this.aria2.remove(gid));
-      this.#live.set(row.id, { gid, speed: 0, connections: 0, stalled: 0 });
+      const gid = await this.aria2.add(link, row.dir, row.name, Math.min(connections, site?.connections ?? 16), proxy);
+      if (this.#status(row.id) !== (site ? 'preparing' : 'queued')) return void (await this.aria2.remove(gid));
+      this.#live.set(row.id, { gid, speed: 0, connections: 0, stalled: 0, from: site ? row.done : null });
       this.#setStatus(row.id, 'active');
     } catch (error) {
-      if (error instanceof RouteUnavailable) this.#setStatus(row.id, 'waiting_route');
-      else this.#setStatus(row.id, 'failed', 'Could not start this download');
-      if (!(error instanceof RouteUnavailable)) console.error(error);
+      // Paused or removed meanwhile.
+      if (!['queued', 'preparing'].includes(this.#status(row.id) ?? '')) return;
+      if (controller.signal.aborted) this.#setStatus(row.id, 'queued');
+      else if (error instanceof RouteUnavailable) this.#setStatus(row.id, 'waiting_route');
+      else if (error instanceof NeedsBrowser) this.#setStatus(row.id, 'captcha');
+      else if (error instanceof NeedsPassword) this.#setStatus(row.id, 'password', error.message);
+      else if (error instanceof SiteWait) this.#waitForSite(row.id, error.message, error.seconds);
+      else if (error instanceof SiteError) this.#setStatus(row.id, 'failed', error.message);
+      else {
+        console.error(error);
+        if (!site) this.#setStatus(row.id, 'failed', 'Could not start this download');
+        else if (await this.network.canReach(row.route_id, row.url)) this.#waitForSite(row.id, 'The site did not answer', 60);
+        else this.#setStatus(row.id, 'waiting_route');
+      }
+    } finally {
+      this.#preparing.delete(row.id);
     }
+  }
+
+  /** What's wrong when a link gives a message, an ad or another version instead of the wanted file. */
+  async #problemWith(row: FileRow, link: DirectLink, signal: AbortSignal): Promise<Error | null> {
+    const file = await peek(this.network, row.route_id, link.url, link.headers, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+    if (file.status === 429 || file.status === 503) throw new SiteWait('The site wants a break', 120);
+    if (!file.isFile) return new SiteWait(`The site gave no file (it answered ${file.status})`, 300);
+    if (row.unnamed) link.file = { name: fileNameFrom(file.disposition, file.url), size: file.size };
+    return !row.total || !file.size || file.size === row.total ? null : new SiteError('The file on the site has changed');
+  }
+
+  async #findLink(row: FileRow, signal: AbortSignal): Promise<DirectLink> {
+    if (row.link) {
+      const link = JSON.parse(row.link) as DirectLink;
+      if (!(await this.#problemWith(row, link, signal))) return link;
+      this.#saveLink(row.id, null);
+    }
+    try {
+      const link = await this.sites.link(row.url, row.route_id, signal, row.link_password ?? '');
+      if (link) {
+        const problem = await this.#problemWith(row, link, signal);
+        if (problem) throw problem;
+        return link;
+      }
+    } catch (error) {
+      if (!(error instanceof NeedsBrowser)) throw error;
+    }
+    if (!this.browser.available) throw new SiteError("This site needs the captcha browser, which isn't installed");
+    const options = await this.#pageOptions(row, signal, 1100, 800);
+    const link = await this.browser.fetch(options, signal);
+    if (!link) throw new NeedsBrowser('A person has to solve a captcha');
+    return link;
+  }
+
+  async #pageOptions(row: FileRow, signal: AbortSignal, width: number, height: number) {
+    return {
+      url: row.url,
+      buttons: this.sites.for(row.url)!.buttons,
+      proxy: await this.network.browserProxyFor(row.route_id),
+      width,
+      height,
+      accept: async (link: DirectLink) => !(await this.#problemWith(row, link, signal)),
+    };
+  }
+
+  #ownFile(user: User, fileId: number): FileRow {
+    const row = this.db.prepare(`${FILE_ROW} WHERE f.id = ? AND p.user_id = ?`).get(fileId, user.id);
+    if (!row) throw new UserError('That download is no longer in your list.', 404);
+    return row as unknown as FileRow;
+  }
+
+  /** Opens the page of a file for a person, in a browser on the file's own route. */
+  async openPage(user: User, fileId: number, width: number, height: number): Promise<void> {
+    const row = this.#ownFile(user, fileId);
+    if (row.status !== 'captcha') throw new UserError('This file no longer waits for a captcha.', 409);
+    await this.#looking.get(fileId)?.page.close();
+    if (this.#looking.size >= MAX_PAGES) throw new UserError('Too many captchas are open. Close one first.', 409);
+    let page: BrowserPage;
+    try {
+      page = await this.browser.open(await this.#pageOptions(row, new AbortController().signal, width, height));
+    } catch (error) {
+      if (error instanceof RouteUnavailable || error instanceof SiteError) throw new UserError(error.message);
+      throw error;
+    }
+    this.#looking.set(fileId, { page, seen: Date.now() });
+    void page.found().then((link) => {
+      if (this.#looking.get(fileId)?.page === page) this.#looking.delete(fileId);
+      if (!link || this.#status(fileId) !== 'captcha') return;
+      this.#saveLink(fileId, link);
+      this.#setStatus(fileId, 'queued');
+      void this.tick();
+    });
+  }
+
+  #page(user: User, fileId: number): BrowserPage | null {
+    this.#ownFile(user, fileId);
+    const looking = this.#looking.get(fileId);
+    if (looking) looking.seen = Date.now();
+    return looking?.page ?? null;
+  }
+
+  /** The picture after number `count`, as soon as there is one. Null when the page has closed. */
+  async picture(user: User, fileId: number, count: number): Promise<BrowserPage['frame'] | null> {
+    const page = this.#page(user, fileId);
+    await page?.change(count);
+    return page && !page.closed ? page.frame : null;
+  }
+
+  async input(user: User, fileId: number, events: PageInput[]): Promise<void> {
+    await this.#page(user, fileId)?.input(events);
+  }
+
+  async reloadPage(user: User, fileId: number): Promise<void> {
+    await this.#page(user, fileId)?.reload();
+  }
+
+  async closePage(user: User, fileId: number): Promise<void> {
+    await this.#page(user, fileId)?.close();
   }
 }

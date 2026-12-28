@@ -7,10 +7,10 @@ COPY . .
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24-trixie-slim
-# Debian keeps 7-Zip's RAR support in non-free.
+# Debian keeps 7-Zip's RAR support in non-free. Chromium, Xvfb and xdotool are for pages with captchas.
 RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
   && apt-get update \
-  && apt-get install -y --no-install-recommends 7zip 7zip-rar aria2 ca-certificates tini \
+  && apt-get install -y --no-install-recommends 7zip 7zip-rar aria2 ca-certificates chromium fonts-liberation tini xdotool xvfb \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/package.json ./

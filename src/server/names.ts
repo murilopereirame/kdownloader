@@ -31,3 +31,30 @@ export function extractLinks(text: string): string[] {
   }
   return [...links];
 }
+
+/** The name a server gives its file, or else the last part of the address. */
+export function fileNameFrom(disposition: string | undefined, url: string): string {
+  if (disposition) {
+    const extended = /filename\*\s*=\s*(?:UTF-8|ISO-8859-1)?'[^']*'([^;]+)/i.exec(disposition)?.[1];
+    if (extended) {
+      try {
+        return safeName(decodeURIComponent(extended.trim()));
+      } catch {
+        // Fall through to the plain name.
+      }
+    }
+    const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(disposition);
+    const name = plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]?.trim();
+    // Header bytes arrive as Latin-1, but most servers send UTF-8.
+    if (name) {
+      const utf8 = Buffer.from(name, 'latin1').toString('utf8');
+      return safeName(utf8.includes('\ufffd') ? name : utf8);
+    }
+  }
+  const last = new URL(url).pathname.split('/').filter(Boolean).at(-1) ?? '';
+  try {
+    return safeName(decodeURIComponent(last));
+  } catch {
+    return safeName(last);
+  }
+}

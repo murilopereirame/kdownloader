@@ -3,9 +3,12 @@ import { archiveOf, groupParts, mayMissLast, missingParts } from '../shared/part
 import type { CheckedLink, RouteView, SessionView } from '../shared/types.js';
 import { api, useAction, useLoad } from './api.js';
 import { bytes } from './format.js';
-import { IconButton, Problem } from './ui.js';
+import { IconButton, PasswordField, Problem } from './ui.js';
 
 const KINDS = { direct: 'No proxy', http: 'HTTP proxy', socks5: 'SOCKS5 proxy', vpn: 'VPN' };
+
+/** A link with the password that was used to check it. */
+type Checked = CheckedLink & { linkPassword?: string };
 
 export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
   const { data: routes, error: routesError } = useLoad<RouteView[]>('/routes');
@@ -15,7 +18,8 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
   const [deleteArchives, setDeleteArchives] = useState(false);
   const [password, setPassword] = useState('');
   const [routeId, setRouteId] = useState<number | null>(null);
-  const [links, setLinks] = useState<CheckedLink[] | null>(null);
+  const [links, setLinks] = useState<Checked[] | null>(null);
+  const [linkPassword, setLinkPassword] = useState('');
   const check = useAction();
   const add = useAction();
 
@@ -29,10 +33,27 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
     setLinks(null);
     void check.run(async () => setLinks(await api<CheckedLink[]>('POST', '/check', { text, routeId })));
   };
+  const locked = links?.filter((link) => link.locked && (link.error || !link.linkPassword)) ?? [];
+  /** Checks what is still locked again. A folder turns into its files, so the new answers can be more. */
+  const unlock = (event: FormEvent) => {
+    event.preventDefault();
+    void check.run(async () => {
+      const answers: Checked[] = [];
+      for (const routeId of new Set(locked.map((link) => link.routeId))) {
+        const urls = locked.filter((link) => link.routeId === routeId).map((link) => link.url);
+        const checked = await api<CheckedLink[]>('POST', '/check', { text: urls.join('\n'), routeId, password: linkPassword });
+        answers.push(...checked.map((link) => ({ ...link, linkPassword })));
+      }
+      setLinks([...links!.filter((link) => !locked.includes(link)), ...answers]);
+      setLinkPassword('');
+    });
+  };
   const good = links?.filter((link) => !link.error) ?? [];
   const start = () =>
     void add.run(async () => {
-      const items = good.map(({ url, name, size, routeId }) => ({ url, name, size, routeId }));
+      const items = good.map(({ url, name, size, routeId, unnamed, locked, linkPassword: used }) => {
+        return { url, name, size, routeId, unnamed, linkPassword: locked ? used || linkPassword : '' };
+      });
       await api('POST', '/downloads', { folder, items, unpack, password, deleteArchives: unpack && deleteArchives });
       location.hash = '#/';
     });
@@ -42,11 +63,13 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
     groupParts(good.filter((link) => link.routeId === id)),
   );
   const warnings = groups.flatMap(({ name, items }) => {
+    if (items.some((item) => item.unnamed)) return [];
     const missing = missingParts(items.map((item) => item.name));
     if (missing) return [`${name}: ${missing}. You can start now and add it later.`];
     return mayMissLast(items) ? [`${name}: the last part may be missing, because the last one here is as big as the others.`] : [];
   });
   const archives = groups.some(({ items }) => {
+    if (items.some((item) => item.unnamed)) return true;
     const names = items.map((item) => item.name);
     return archiveOf(names) ?? missingParts(names);
   });
@@ -123,12 +146,24 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
                     <td>{link.host}</td>
                     <td>{link.size ? bytes(link.size) : 'Unknown'}</td>
                     <td>{routeName(link.routeId)}</td>
-                    <td className={link.error ? 'attention' : ''}>{link.error ?? 'Ready'}</td>
+                    <td className={link.error ? 'attention' : ''}>{link.error ?? (link.unnamed ? 'Ready, name follows' : 'Ready')}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {locked.length > 0 && (
+            <form className="panel padded pair" onSubmit={unlock}>
+              <PasswordField
+                label={locked.length === 1 ? 'Password for the locked link' : `Password for the ${locked.length} locked links`}
+                value={linkPassword}
+                onChange={setLinkPassword}
+                required
+                grow
+              />
+              <IconButton type="submit" icon="key" label="Use this password" disabled={check.busy || !linkPassword} />
+            </form>
+          )}
           {warnings.length > 0 && (
             <div className="problem">
               {warnings.map((warning) => (
@@ -149,7 +184,7 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
                     Delete the archives afterwards
                   </label>
                   <label className="grow">
-                    Password, if any
+                    Archive password, if any
                     <input
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
