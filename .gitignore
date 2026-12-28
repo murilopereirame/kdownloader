@@ -1,0 +1,8 @@
+node_modules
+dist
+.dev
+.env
+wg0.conf
+data
+downloads
+*.log
