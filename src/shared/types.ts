@@ -120,3 +120,26 @@ export type PageInput =
   | { type: 'move' | 'down' | 'up' | 'wheelUp' | 'wheelDown'; x: number; y: number }
   | { type: 'text'; text: string }
   | { type: 'key'; key: string };
+
+export const WEBHOOK_EVENTS = ['captcha', 'password', 'finished', 'failed'] as const;
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
+
+/** What can stand between {{ and }} in the headers and the body of a webhook. */
+export const WEBHOOK_VALUES = ['event', 'title', 'message', 'name', 'file', 'site', 'error', 'folder', 'size', 'bytes', 'time'] as const;
+
+export interface WebhookInput {
+  name: string;
+  url: string;
+  headers: { name: string; value: string }[];
+  body: string;
+  events: WebhookEvent[];
+  enabled: boolean;
+}
+
+export interface WebhookView extends WebhookInput {
+  id: number;
+  /** When it was last sent, in ms. */
+  lastAt: number | null;
+  /** What went wrong then, or null. */
+  lastError: string | null;
+}

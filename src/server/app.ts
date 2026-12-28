@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import type { PageInput, Role, SessionView, Settings } from '../shared/types.js';
+import { type PageInput, type Role, type SessionView, type Settings, WEBHOOK_EVENTS, type WebhookInput } from '../shared/types.js';
 import { type Auth, SESSION_DAYS, type User } from './auth.js';
 import type { Downloads, NewFile, UnpackChoice } from './downloads.js';
 import { UserError } from './errors.js';
@@ -12,6 +12,7 @@ import { PAGE_KEYS } from './browser.js';
 import { checkLinks } from './probe.js';
 import type { Sites } from './sites/index.js';
 import type { Unpacker } from './unpack.js';
+import type { Webhooks } from './webhooks.js';
 
 const COOKIE = 'kd_session';
 const MAX_LINKS = 500;
@@ -25,6 +26,14 @@ const object = (properties: Record<string, unknown>, required = Object.keys(prop
   required,
 });
 const params = object({ id });
+const webhook = object({
+  name: text(60),
+  url: text(2000),
+  headers: { type: 'array', maxItems: 30, items: object({ name: text(100), value: text(4000, 0) }) },
+  body: text(20_000, 0),
+  events: { type: 'array', uniqueItems: true, minItems: 1, items: { enum: WEBHOOK_EVENTS } },
+  enabled: { type: 'boolean' },
+});
 const credentials = object({ username: text(32), password: text(200) });
 
 declare module 'fastify' {
@@ -39,10 +48,11 @@ export interface Services {
   sites: Sites;
   downloads: Downloads;
   unpacker: Unpacker;
+  webhooks: Webhooks;
   webDir: string | null;
 }
 
-export async function buildApp({ auth, network, sites, downloads, unpacker, webDir }: Services): Promise<FastifyInstance> {
+export async function buildApp({ auth, network, sites, downloads, unpacker, webhooks, webDir }: Services): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: 1024 * 1024, ajv: { customOptions: { removeAdditional: false } } });
   await app.register(cookie);
   app.decorateRequest('user', null as unknown as User);
@@ -215,6 +225,27 @@ export async function buildApp({ auth, network, sites, downloads, unpacker, webD
         return { ok: true };
       },
     );
+    api.get('/api/webhooks', async (request) => webhooks.list(request.user.id));
+    api.post<{ Body: WebhookInput }>('/api/webhooks', { schema: { body: webhook } }, async (request) => {
+      webhooks.save(request.user.id, request.body);
+      return { ok: true };
+    });
+    api.post<{ Body: WebhookInput }>('/api/webhooks/test', { schema: { body: webhook } }, async (request) => {
+      await webhooks.test(request.body);
+      return { ok: true };
+    });
+    api.put<{ Params: { id: number }; Body: WebhookInput }>(
+      '/api/webhooks/:id',
+      { schema: { params, body: webhook } },
+      async (request) => {
+        webhooks.save(request.user.id, request.body, request.params.id);
+        return { ok: true };
+      },
+    );
+    api.delete<{ Params: { id: number } }>('/api/webhooks/:id', { schema: { params } }, async (request) => {
+      webhooks.remove(request.user.id, request.params.id);
+      return { ok: true };
+    });
     api.post('/api/downloads/pause', async (request) => {
       await downloads.pause(request.user);
       return { ok: true };

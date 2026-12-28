@@ -1,25 +1,10 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Role, RouteView, SessionView, Settings, SiteRule, UserView } from '../shared/types.js';
 import { api, useAction, useLoad } from './api.js';
-import { Dialog, IconButton, Problem } from './ui.js';
+import { Dialog, IconButton, Section } from './ui.js';
+import { WebhookSettings } from './Webhooks.js';
 
 const KINDS = { direct: 'No proxy', http: 'HTTP proxy', socks5: 'SOCKS5 proxy', vpn: 'VPN' };
-
-function Section({ title, about, actions, error, children }: { title: string; about: string; actions?: ReactNode; error?: string | null; children: ReactNode }) {
-  return (
-    <section className="stack">
-      <div className="section-title">
-        <div className="grow">
-          <h2>{title}</h2>
-          <p className="muted">{about}</p>
-        </div>
-        {actions}
-      </div>
-      <Problem>{error}</Problem>
-      {children}
-    </section>
-  );
-}
 
 function RouteDialog({ onClose, onDone }: { onClose: () => void; onDone: () => Promise<void> }) {
   const [form, setForm] = useState({ name: '', type: 'http', host: '', port: '', username: '', password: '' });
@@ -456,6 +441,7 @@ export function SettingsPage({ user }: { user: NonNullable<SessionView['user']> 
     <>
       <h1>Settings</h1>
       {user.role === 'admin' && <AdminSettings me={user.id} />}
+      <WebhookSettings />
       <ArchivePasswords />
       <Password />
     </>

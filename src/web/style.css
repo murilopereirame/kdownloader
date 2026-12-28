@@ -164,6 +164,11 @@ dialog.captcha[open] { display: flex; flex-direction: column; gap: 14px; }
 .screen { flex: 1; min-height: 0; position: relative; display: grid; place-items: start center; overflow: hidden; background: var(--ground); border: 1px solid var(--edge); border-radius: 6px; }
 .screen canvas { max-width: 100%; max-height: 100%; touch-action: none; }
 .screen p { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; background: var(--ground); color: var(--muted); }
+dialog.wide-dialog { width: min(640px, calc(100vw - 32px)); }
+.dialog-actions .muted { align-self: center; }
+.ticks { display: flex; flex-wrap: wrap; gap: 0 24px; }
+.code { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+th small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
 .sign-in { min-height: 100vh; padding: 24px; display: grid; place-items: center; background: var(--navy); }
 .sign-in form { width: min(400px, 100%); padding: 28px; background: #fff; border-radius: 10px; }
 
