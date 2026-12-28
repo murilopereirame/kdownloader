@@ -1,13 +1,15 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { rm, rmdir, statfs } from 'node:fs/promises';
 import path from 'node:path';
-import type { DownloadsView, FileStatus, FileView, PackageView, Settings } from '../shared/types.js';
+import type { DownloadsView, FileStatus, FileView, PackageView, Settings, UnpackStatus } from '../shared/types.js';
 import type { Aria2, Transfer } from './aria2.js';
 import type { User } from './auth.js';
 import { type Db, transaction } from './db.js';
 import { UserError } from './errors.js';
-import { groupParts, safeFolder, safeName } from './names.js';
+import { archiveOf, belongsTo, groupParts, missingParts, partOf } from '../shared/parts.js';
+import { safeFolder, safeName } from './names.js';
 import { type Network, RouteUnavailable } from './network.js';
+import { freeName, type Unpacker } from './unpack.js';
 
 const DEFAULTS: Settings = { maxActive: 3, connections: 8 };
 /** aria2 codes for answers from the site itself. Another try or route won't change them soon. */
@@ -49,6 +51,12 @@ export interface NewFile {
   size: number;
 }
 
+export interface UnpackChoice {
+  unpack: boolean;
+  password: string;
+  deleteArchives: boolean;
+}
+
 const FILE_ROW = `SELECT f.id, f.package_id, f.url, f.name, f.status, p.dir, p.route_id
   FROM files f JOIN packages p ON p.id = f.package_id`;
 
@@ -64,6 +72,7 @@ export class Downloads {
     private db: Db,
     private aria2: Aria2,
     private network: Network,
+    private unpacker: Unpacker,
     private root: string,
   ) {}
 
@@ -102,21 +111,34 @@ export class Downloads {
     return path.join(this.root, user.username.toLowerCase());
   }
 
-  add(user: User, items: { file: NewFile; routeId: number }[], folder: string): void {
+  add(user: User, items: { file: NewFile; routeId: number }[], folder: string, choice: UnpackChoice): void {
     const base = path.join(this.userDir(user), ...safeFolder(folder));
     mkdirSync(base, { recursive: true });
     const clean = items.map(({ file, routeId }) => ({ url: file.url, name: safeName(file.name), size: file.size, routeId }));
     transaction(this.db, () => {
       const addPackage = this.db.prepare(
-        'INSERT INTO packages (user_id, name, dir, own_dir, route_id) VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO packages (user_id, name, dir, own_dir, route_id, unpack, password, delete_archives)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       const addFile = this.db.prepare(`INSERT INTO files (package_id, url, name, total, status) VALUES (?, ?, ?, ?, 'queued')`);
       for (const routeId of new Set(clean.map((item) => item.routeId))) {
         for (const group of groupParts(clean.filter((item) => item.routeId === routeId))) {
           // The parts of an archive have to keep their names, so each set gets its own folder.
-          const ownDir = group.items.length > 1;
+          const ownDir = group.items.length > 1 || !!partOf(group.items[0]!.name);
+          const names = group.items.map((item) => item.name);
+          // The file to open may be the one that's still missing.
+          const unpack = choice.unpack && (archiveOf(names) ?? missingParts(names)) ? 'pending' : 'none';
           const dir = ownDir ? path.join(base, this.#freeName(base, safeName(group.name))) : base;
-          const { lastInsertRowid } = addPackage.run(user.id, group.name, dir, ownDir ? 1 : 0, routeId);
+          const { lastInsertRowid } = addPackage.run(
+            user.id,
+            group.name,
+            dir,
+            ownDir ? 1 : 0,
+            routeId,
+            unpack,
+            choice.password || null,
+            choice.deleteArchives ? 1 : 0,
+          );
           for (const item of group.items) addFile.run(lastInsertRowid, item.url, this.#freeName(dir, item.name), item.size);
         }
       }
@@ -126,26 +148,29 @@ export class Downloads {
 
   #freeName(dir: string, name: string): string {
     const taken = (candidate: string) =>
-      existsSync(path.join(dir, candidate)) ||
       !!this.db
         .prepare(
           `SELECT 1 FROM files f JOIN packages p ON p.id = f.package_id
            WHERE (p.dir = ? AND f.name = ? COLLATE NOCASE AND f.status != 'done') OR (p.own_dir = 1 AND p.dir = ?)`,
         )
         .get(dir, candidate, path.join(dir, candidate));
-    const { name: stem, ext } = path.parse(name);
-    let candidate = name;
-    for (let i = 1; taken(candidate); i++) candidate = `${stem} (${i})${ext}`;
-    return candidate;
+    return freeName(dir, name, taken);
   }
 
   async view(user: User): Promise<DownloadsView> {
     const packages = this.db
       .prepare(
-        `SELECT p.id, p.name, p.dir, r.name AS route FROM packages p JOIN routes r ON r.id = p.route_id
+        `SELECT p.id, p.name, p.dir, p.unpack, p.unpack_error, r.name AS route FROM packages p JOIN routes r ON r.id = p.route_id
          WHERE p.user_id = ? ORDER BY p.id DESC`,
       )
-      .all(user.id) as { id: number; name: string; dir: string; route: string }[];
+      .all(user.id) as {
+      id: number;
+      name: string;
+      dir: string;
+      unpack: UnpackStatus;
+      unpack_error: string | null;
+      route: string;
+    }[];
     const files = this.db
       .prepare(
         `SELECT f.id, f.package_id, f.name, f.url, f.status, f.error, f.total, f.done
@@ -161,15 +186,20 @@ export class Downloads {
     }
     const disk = await statfs(this.root).catch(() => null);
     return {
-      packages: packages.map(
-        (row): PackageView => ({
+      packages: packages.map((row): PackageView => {
+        const files = byPackage.get(row.id) ?? [];
+        const names = files.map((file) => file.name);
+        return {
           id: row.id,
           name: row.name,
           folder: row.dir,
           route: row.route,
-          files: byPackage.get(row.id) ?? [],
-        }),
-      ),
+          archive: !!archiveOf(names),
+          missing: missingParts(names),
+          unpack: { status: row.unpack, progress: this.unpacker.progress(row.id), error: row.unpack_error },
+          files,
+        };
+      }),
       freeBytes: disk ? disk.bavail * disk.bsize : 0,
     };
   }
@@ -196,6 +226,49 @@ export class Downloads {
     void this.tick();
   }
 
+  /** The route of a package in the person's list. Links for it may only be checked through this route. */
+  routeOf(user: User, packageId: number): number {
+    this.#ownPackage(user, packageId);
+    return this.db.prepare('SELECT route_id FROM packages WHERE id = ?').get(packageId)!.route_id as number;
+  }
+
+  /** Adds missing parts to a split archive. A part that failed gets the new link. */
+  addParts(user: User, packageId: number, files: NewFile[]): void {
+    this.#ownPackage(user, packageId);
+    const rows = this.#rows(user, packageId, '1');
+    const names = rows.map((row) => row.name);
+    const clean = files.map((file) => ({ ...file, name: safeName(file.name) }));
+    for (const file of clean) {
+      if (!belongsTo(file.name, names)) throw new UserError(`${file.name} is not a part of this archive.`);
+      const same = rows.find((row) => row.name.toLowerCase() === file.name.toLowerCase());
+      if (same && same.status !== 'failed') throw new UserError(`${file.name} is already in the list.`);
+    }
+    if (new Set(clean.map((file) => file.name.toLowerCase())).size < clean.length) {
+      throw new UserError('Two of the links lead to the same part.');
+    }
+    transaction(this.db, () => {
+      for (const file of clean) {
+        const same = rows.find((row) => row.name.toLowerCase() === file.name.toLowerCase());
+        if (same) this.db.prepare(`UPDATE files SET url = ?, status = 'queued', error = NULL WHERE id = ?`).run(file.url, same.id);
+        else {
+          this.db
+            .prepare(`INSERT INTO files (package_id, url, name, total, status) VALUES (?, ?, ?, ?, 'queued')`)
+            .run(packageId, file.url, file.name, file.size);
+        }
+      }
+      // An earlier try may have failed because of what was missing.
+      this.db
+        .prepare(`UPDATE packages SET unpack = 'pending', unpack_error = NULL WHERE id = ? AND unpack = 'failed'`)
+        .run(packageId);
+    });
+    void this.tick();
+  }
+
+  unpack(user: User, packageId: number, password: string): void {
+    this.#ownPackage(user, packageId);
+    this.unpacker.request(packageId, password);
+  }
+
   async remove(user: User, packageId: number, deleteFiles: boolean): Promise<void> {
     const pack = this.#ownPackage(user, packageId);
     const rows = this.#rows(user, packageId, '1');
@@ -207,6 +280,8 @@ export class Downloads {
       await rm(path.join(row.dir, row.name), { force: true });
       await rm(path.join(row.dir, `${row.name}.aria2`), { force: true });
     }
+    const outputs = await this.unpacker.cancel(packageId);
+    if (deleteFiles) for (const output of outputs) await rm(output, { recursive: true, force: true });
     // Only goes when it's empty.
     if (pack.own_dir) await rmdir(pack.dir).catch(() => {});
     this.db.prepare('DELETE FROM packages WHERE id = ?').run(packageId);
@@ -215,6 +290,8 @@ export class Downloads {
   /** Stops everything a person has running, before their account goes. */
   async stopUser(user: { id: number }): Promise<void> {
     await this.pause(user as User);
+    const packages = this.db.prepare('SELECT id FROM packages WHERE user_id = ?').all(user.id) as { id: number }[];
+    for (const { id } of packages) await this.unpacker.cancel(id);
   }
 
   #rows(user: { id: number }, packageId: number | undefined, where: string): FileRow[] {

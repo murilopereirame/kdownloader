@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from 'react';
+import { archiveOf, groupParts, mayMissLast, missingParts } from '../shared/parts.js';
 import type { CheckedLink, RouteView, SessionView } from '../shared/types.js';
 import { api, useAction, useLoad } from './api.js';
 import { bytes } from './format.js';
@@ -10,6 +11,9 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
   const { data: routes, error: routesError } = useLoad<RouteView[]>('/routes');
   const [text, setText] = useState('');
   const [folder, setFolder] = useState('');
+  const [unpack, setUnpack] = useState(true);
+  const [deleteArchives, setDeleteArchives] = useState(false);
+  const [password, setPassword] = useState('');
   const [routeId, setRouteId] = useState<number | null>(null);
   const [links, setLinks] = useState<CheckedLink[] | null>(null);
   const check = useAction();
@@ -29,12 +33,23 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
   const start = () =>
     void add.run(async () => {
       const items = good.map(({ url, name, size, routeId }) => ({ url, name, size, routeId }));
-      await api('POST', '/downloads', { folder, items });
+      await api('POST', '/downloads', { folder, items, unpack, password, deleteArchives: unpack && deleteArchives });
       location.hash = '#/';
     });
   const routeName = (id: number) => routes?.find((route) => route.id === id)?.name ?? '';
   const chosen = routes?.find((route) => route.id === routeId);
-  const packages = new Set(good.map((link) => `${link.package}\n${link.routeId}`)).size;
+  const groups = [...new Set(good.map((link) => link.routeId))].flatMap((id) =>
+    groupParts(good.filter((link) => link.routeId === id)),
+  );
+  const warnings = groups.flatMap(({ name, items }) => {
+    const missing = missingParts(items.map((item) => item.name));
+    if (missing) return [`${name}: ${missing}. You can start now and add it later.`];
+    return mayMissLast(items) ? [`${name}: the last part may be missing, because the last one here is as big as the others.`] : [];
+  });
+  const archives = groups.some(({ items }) => {
+    const names = items.map((item) => item.name);
+    return archiveOf(names) ?? missingParts(names);
+  });
 
   return (
     <>
@@ -114,6 +129,41 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
               </tbody>
             </table>
           </div>
+          {warnings.length > 0 && (
+            <div className="problem">
+              {warnings.map((warning) => (
+                <p key={warning}>{warning}</p>
+              ))}
+            </div>
+          )}
+          {archives && (
+            <div className="panel padded pair">
+              <label className="tick">
+                <input type="checkbox" checked={unpack} onChange={(e) => setUnpack(e.target.checked)} />
+                Unpack when all parts are there
+              </label>
+              {unpack && (
+                <>
+                  <label className="tick">
+                    <input type="checkbox" checked={deleteArchives} onChange={(e) => setDeleteArchives(e.target.checked)} />
+                    Delete the archives afterwards
+                  </label>
+                  <label className="grow">
+                    Password, if any
+                    <input
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Your saved ones are tried too"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      maxLength={500}
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+          )}
           {good.length > 0 && (
             <div className="end">
               <label className="grow">
@@ -126,7 +176,7 @@ export function AddLinks({ user }: { user: NonNullable<SessionView['user']> }) {
               <Problem>{add.error}</Problem>
               <IconButton
                 icon="downloads"
-                label={packages === 1 ? 'Start 1 download' : `Start ${packages} downloads`}
+                label={groups.length === 1 ? 'Start 1 download' : `Start ${groups.length} downloads`}
                 kind="primary"
                 disabled={add.busy}
                 onClick={start}

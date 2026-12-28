@@ -2,6 +2,17 @@ export type FileStatus = 'queued' | 'active' | 'paused' | 'waiting_route' | 'fai
 export type RouteType = 'direct' | 'http' | 'socks5' | 'vpn';
 export type Role = 'admin' | 'user';
 
+export type UnpackStatus =
+  /** Not asked for, or not an archive. */
+  | 'none'
+  /** Starts when every file is there. */
+  | 'pending'
+  | 'running'
+  | 'done'
+  | 'failed'
+  /** Every known password was wrong. */
+  | 'password';
+
 export interface FileView {
   id: number;
   name: string;
@@ -19,6 +30,11 @@ export interface PackageView {
   name: string;
   folder: string;
   route: string;
+  /** Whether there is an archive that can be unpacked. */
+  archive: boolean;
+  /** Says which parts are missing, or null. */
+  missing: string | null;
+  unpack: { status: UnpackStatus; progress: number; error: string | null };
   files: FileView[];
 }
 

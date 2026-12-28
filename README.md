@@ -5,13 +5,13 @@ A download manager you run on your own computer and use from your browser. Paste
 **Works now**
 
 - Several connections per file, with pause and resume. Downloads go on where they stopped, even after a restart.
-- Parts of a split archive are grouped and saved in one folder.
+- Split archives are grouped in one folder. The app says which parts are missing, and lets you add them later.
+- RAR, ZIP and 7z archives are unpacked when all parts are there. Locked ones are opened with your saved passwords.
 - HTTP proxies, SOCKS5 proxies and WireGuard VPNs, chosen for each site or each download. If one drops, its downloads pause. They never switch to your normal connection.
 - Accounts, each with their own list and folder.
 
 **Not there yet**
 
-- Unpacking archives and warning about missing parts.
 - File sites that hand out files through their own pages, such as MediaFire or Gofile, including captchas and FlareSolverr. For now, use links that lead straight to a file.
 
 ## Start
@@ -44,7 +44,7 @@ For a second location, copy the `vpn` service under a new name with its own Wire
 
 ## Use a proxy
 
-Add it in the app under **Settings, Routes**. A user name and password are optional. They are stored unencrypted in the `data` folder, so keep that folder private.
+Add it in the app under **Settings, Routes**. A user name and password are optional. They are stored unencrypted in the `data` folder, like your archive passwords, so keep that folder private.
 
 ## Settings in docker-compose
 
@@ -59,7 +59,7 @@ The address check runs when the app starts, when you add a proxy, and when you a
 
 ## Development
 
-You need Node.js 22.19 or newer and aria2.
+You need Node.js 22.19 or newer, aria2, and 7-Zip with RAR support (`7zip` and `7zip-rar` on Debian and Ubuntu).
 
 ```sh
 npm install

@@ -62,11 +62,37 @@ CREATE INDEX IF NOT EXISTS files_by_package ON files(package_id);
 CREATE INDEX IF NOT EXISTS files_by_status ON files(status);
 `;
 
+/** Changes since the first release. Each one runs once, and `user_version` counts them. */
+const MIGRATIONS = [
+  `ALTER TABLE packages ADD COLUMN unpack TEXT NOT NULL DEFAULT 'none';
+   ALTER TABLE packages ADD COLUMN unpack_error TEXT;
+   ALTER TABLE packages ADD COLUMN password TEXT;
+   ALTER TABLE packages ADD COLUMN delete_archives INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE packages ADD COLUMN outputs TEXT NOT NULL DEFAULT '[]';
+   CREATE TABLE passwords (
+     id INTEGER PRIMARY KEY,
+     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     password TEXT NOT NULL,
+     UNIQUE (user_id, password)
+   );`,
+];
+
+function migrate(db: Db): void {
+  const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  MIGRATIONS.slice(version).forEach((sql, i) =>
+    transaction(db, () => {
+      db.exec(sql);
+      db.exec(`PRAGMA user_version = ${version + i + 1}`);
+    }),
+  );
+}
+
 export function openDb(dataDir: string): Db {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(path.join(dataDir, 'kdownloader.db'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 

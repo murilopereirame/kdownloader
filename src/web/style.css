@@ -108,7 +108,7 @@ nav a[aria-current] { background: var(--navy-raised); color: #fff; font-weight: 
 .state { flex: 2 1 150px; min-width: 0; font-size: 15px; font-weight: 400; color: inherit; overflow-wrap: anywhere; }
 .state strong { font-weight: 600; }
 .state.attention strong { color: var(--attention); }
-.actions { flex: 0 0 160px; display: flex; gap: 8px; justify-content: flex-end; }
+.actions { flex: 0 0 216px; display: flex; gap: 8px; justify-content: flex-end; }
 .parts { display: flex; gap: 3px; }
 .parts.dense { gap: 1px; }
 .parts > span { flex: 1; height: 18px; border-radius: 3px; background: var(--queued); overflow: hidden; }
@@ -177,6 +177,7 @@ dialog h2 { overflow-wrap: anywhere; }
   .title h1 { flex-basis: 120px; }
   .what, .progress, .state { flex-basis: 100%; }
   .row { gap: 10px; }
+  .actions { flex: 1 1 100%; justify-content: flex-start; }
   .state { flex: 1 1 120px; }
   .legend .free { margin-left: 0; }
 }

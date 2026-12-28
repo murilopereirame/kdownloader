@@ -16,13 +16,27 @@ interface Summary {
   running: boolean;
 }
 
-function summarize({ files, route, folder }: PackageView): Summary {
+function summarize({ files, route, folder, missing, unpack }: PackageView): Summary {
   const count = (status: FileView['status']) => files.filter((file) => file.status === status).length;
   const total = sum(files, 'total');
   const left = total - sum(files, 'done');
   const speed = sum(files, 'speed');
   const base = { attention: false, running: false };
-  if (count('done') === files.length) return { ...base, group: 'Done', status: 'Done', detail: `In ${folder}` };
+  if (count('done') === files.length) {
+    if (missing) return { ...base, attention: true, group: 'Waiting', status: missing, detail: 'Add its link to go on' };
+    switch (unpack.status) {
+      case 'pending':
+        return { ...base, group: 'Active', status: 'Unpacking soon', detail: 'Waiting for its turn' };
+      case 'running':
+        return { ...base, group: 'Active', status: `Unpacking, ${unpack.progress}%`, detail: `In ${folder}` };
+      case 'password':
+        return { ...base, attention: true, group: 'Waiting', status: 'Needs a password', detail: 'None of your saved ones fit' };
+      case 'failed':
+        return { ...base, attention: true, group: 'Waiting', status: 'Not unpacked', detail: unpack.error ?? '' };
+      default:
+        return { ...base, group: 'Done', status: unpack.status === 'done' ? 'Done, unpacked' : 'Done', detail: `In ${folder}` };
+    }
+  }
   if (count('active')) {
     const known = files.every((file) => file.total > 0);
     const detail = speed && known ? `About ${duration(left / speed)} left` : `${count('active')} running`;
@@ -73,7 +87,9 @@ function Parts({ files }: { files: FileView[] }) {
   );
 }
 
-function Row({ pack, onChange, onRemove }: { pack: PackageView; onChange: () => Promise<void>; onRemove: () => void }) {
+type Ask = 'remove' | 'parts' | 'unpack';
+
+function Row({ pack, onChange, onAsk }: { pack: PackageView; onChange: () => Promise<void>; onAsk: (what: Ask) => void }) {
   const [open, setOpen] = useState(false);
   const { busy, error, run } = useAction();
   const { files } = pack;
@@ -81,6 +97,10 @@ function Row({ pack, onChange, onRemove }: { pack: PackageView; onChange: () => 
   const total = sum(files, 'total');
   const finished = files.filter((file) => file.status === 'done').length;
   const hosts = [...new Set(files.map((file) => hostOf(file.url)))].join(', ');
+  const downloaded = finished === files.length;
+  const split = files.length > 1 || !!pack.missing;
+  const canAdd = split && (!!pack.missing || files.some((file) => file.status === 'failed') || pack.unpack.status === 'failed');
+  const canUnpack = downloaded && pack.archive && !pack.missing && ['none', 'failed', 'password'].includes(pack.unpack.status);
   const verb = running ? 'Pause' : 'Resume';
   const act = () =>
     void run(async () => {
@@ -106,10 +126,12 @@ function Row({ pack, onChange, onRemove }: { pack: PackageView; onChange: () => 
           <p>{detail}</p>
         </div>
         <div className="actions">
-          {group !== 'Done' && (
+          {canAdd && <IconButton icon="plus" label={`Add parts to ${pack.name}`} onClick={() => onAsk('parts')} />}
+          {canUnpack && <IconButton icon="unpack" label={`Unpack ${pack.name}`} onClick={() => onAsk('unpack')} />}
+          {!downloaded && (
             <IconButton icon={running ? 'pause' : 'play'} label={`${verb} ${pack.name}`} disabled={busy} onClick={act} />
           )}
-          <IconButton icon="trash" label={`Remove ${pack.name}`} onClick={onRemove} />
+          <IconButton icon="trash" label={`Remove ${pack.name}`} onClick={() => onAsk('remove')} />
           <IconButton
             icon={open ? 'up' : 'down'}
             label={`${open ? 'Hide' : 'Show'} files in ${pack.name}`}
@@ -138,6 +160,7 @@ function Row({ pack, onChange, onRemove }: { pack: PackageView; onChange: () => 
 function RemoveDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: () => void; onDone: () => Promise<void> }) {
   const [files, setFiles] = useState(false);
   const { busy, error, run } = useAction();
+  const unpacked = pack.unpack.status === 'done';
   const hasFinished = pack.files.some((file) => file.status === 'done');
   const unfinished = pack.files.some((file) => file.status !== 'done');
   const remove = () =>
@@ -159,9 +182,72 @@ function RemoveDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: (
       {hasFinished && (
         <label className="tick">
           <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} />
-          Also delete the finished files from disk
+          {unpacked ? 'Also delete the files from disk, with everything unpacked from them' : 'Also delete the finished files from disk'}
         </label>
       )}
+    </Dialog>
+  );
+}
+
+function PartsDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: () => void; onDone: () => Promise<void> }) {
+  const [text, setText] = useState('');
+  const { busy, error, run } = useAction();
+  const save = () =>
+    void run(async () => {
+      await api('POST', `/downloads/${pack.id}/parts`, { text });
+      await onDone();
+      onClose();
+    });
+  return (
+    <Dialog
+      title={`Add parts to ${pack.name}`}
+      onClose={onClose}
+      onSubmit={save}
+      submit={{ icon: 'check', label: 'Add parts' }}
+      busy={busy}
+      error={error}
+    >
+      {pack.missing && <p>{pack.missing}.</p>}
+      <label>
+        Links
+        <textarea rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="https://" required autoFocus />
+        <span className="hint">They use the same route as the rest: {pack.route}. A part that failed gets the new link.</span>
+      </label>
+    </Dialog>
+  );
+}
+
+function UnpackDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: () => void; onDone: () => Promise<void> }) {
+  const [password, setPassword] = useState('');
+  const { busy, error, run } = useAction();
+  const save = () =>
+    void run(async () => {
+      await api('POST', `/downloads/${pack.id}/unpack`, { password });
+      await onDone();
+      onClose();
+    });
+  return (
+    <Dialog
+      title={`Unpack ${pack.name}`}
+      onClose={onClose}
+      onSubmit={save}
+      submit={{ icon: 'unpack', label: 'Unpack' }}
+      busy={busy}
+      error={error}
+    >
+      <label>
+        {pack.unpack.status === 'password' ? 'Password' : 'Password, if any'}
+        <input
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          required={pack.unpack.status === 'password'}
+          autoFocus
+        />
+        <span className="hint">Your saved passwords are tried too.</span>
+      </label>
     </Dialog>
   );
 }
@@ -169,7 +255,7 @@ function RemoveDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: (
 export function Downloads() {
   const { data, error, reload } = useLoad<DownloadsView>('/downloads', 1000);
   const [tab, setTab] = useState<(typeof TABS)[number]>('All');
-  const [removing, setRemoving] = useState<PackageView | null>(null);
+  const [asking, setAsking] = useState<{ what: Ask; pack: PackageView } | null>(null);
   const action = useAction();
   const packages = data?.packages ?? [];
   const groups = packages.map((pack) => summarize(pack));
@@ -208,7 +294,7 @@ export function Downloads() {
         <>
           <div className="panel list">
             {shown.map((pack) => (
-              <Row key={pack.id} pack={pack} onChange={reload} onRemove={() => setRemoving(pack)} />
+              <Row key={pack.id} pack={pack} onChange={reload} onAsk={(what) => setAsking({ what, pack })} />
             ))}
             {!shown.length && (
               <p className="empty">
@@ -226,7 +312,9 @@ export function Downloads() {
           </p>
         </>
       )}
-      {removing && <RemoveDialog pack={removing} onClose={() => setRemoving(null)} onDone={reload} />}
+      {asking?.what === 'remove' && <RemoveDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
+      {asking?.what === 'parts' && <PartsDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
+      {asking?.what === 'unpack' && <UnpackDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
     </>
   );
 }
