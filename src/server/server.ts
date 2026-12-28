@@ -11,6 +11,7 @@ import { Network } from './network.js';
 import { FlareSolverr } from './sites/flaresolverr.js';
 import { Sites } from './sites/index.js';
 import { Unpacker } from './unpack.js';
+import { Webhooks } from './webhooks.js';
 
 export interface Server {
   app: FastifyInstance;
@@ -29,7 +30,9 @@ export async function startServer(config: Config): Promise<Server> {
   await aria2.start();
   downloads.start();
   await unpacker.start();
-  const app = await buildApp({ auth: new Auth(db), network, sites, downloads, unpacker, webDir: config.webDir });
+  const webhooks = new Webhooks(db);
+  webhooks.start();
+  const app = await buildApp({ auth: new Auth(db), network, sites, downloads, unpacker, webhooks, webDir: config.webDir });
   await app.listen({ port: config.port, host: config.host });
   void network.checkAll().catch((error) => console.error(error));
   return {
@@ -38,6 +41,7 @@ export async function startServer(config: Config): Promise<Server> {
       await app.close();
       await unpacker.stop();
       await downloads.stop();
+      await webhooks.stop();
       await aria2.stop();
       await network.stop();
       db.close();

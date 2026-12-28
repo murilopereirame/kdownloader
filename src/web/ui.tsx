@@ -18,6 +18,7 @@ const PATHS = {
   unpack: 'M3 4h14v4H3zM4.5 8v8h11V8M10 10v4M8 12.5l2 2 2-2',
   captcha: 'M4 3h12v14H4zM7 10l2.2 2.4L13 8',
   key: 'M7 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 10h6v3M14 10v2',
+  send: 'M3 10l14-6-5 13-2.5-5.5z',
   signout: 'M8 4H4v12h4M8 10h8M13 7l3 3-3 3',
   signin: 'M4 10h12M11 5l5 5-5 5',
 } as const;
@@ -49,6 +50,23 @@ export const Problem = ({ children }: { children: ReactNode }) =>
     </p>
   ) : null;
 
+/** A part of the settings page. */
+export function Section({ title, about, actions, error, children }: { title: string; about: string; actions?: ReactNode; error?: string | null; children: ReactNode }) {
+  return (
+    <section className="stack">
+      <div className="section-title">
+        <div className="grow">
+          <h2>{title}</h2>
+          <p className="muted">{about}</p>
+        </div>
+        {actions}
+      </div>
+      <Problem>{error}</Problem>
+      {children}
+    </section>
+  );
+}
+
 interface PasswordFieldProps {
   label: string;
   value: string;
@@ -75,9 +93,12 @@ interface DialogProps {
   busy: boolean;
   error: string | null;
   children: ReactNode;
+  /** Goes in front of the buttons. */
+  extra?: ReactNode;
+  wide?: boolean;
 }
 
-export function Dialog({ title, onClose, onSubmit, submit, busy, error, children }: DialogProps) {
+export function Dialog({ title, onClose, onSubmit, submit, busy, error, children, extra, wide }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => ref.current?.showModal(), []);
   const send = (event: FormEvent) => {
@@ -85,12 +106,13 @@ export function Dialog({ title, onClose, onSubmit, submit, busy, error, children
     onSubmit();
   };
   return (
-    <dialog ref={ref} onClose={onClose} aria-labelledby="dialog-title">
+    <dialog ref={ref} className={wide ? 'wide-dialog' : undefined} onClose={onClose} aria-labelledby="dialog-title">
       <form onSubmit={send}>
         <h2 id="dialog-title">{title}</h2>
         {children}
         <Problem>{error}</Problem>
         <div className="dialog-actions">
+          {extra}
           <IconButton icon="close" label="Cancel" onClick={() => ref.current?.close()} />
           <IconButton type="submit" icon={submit.icon} label={submit.label} kind={submit.kind ?? 'primary'} disabled={busy} />
         </div>

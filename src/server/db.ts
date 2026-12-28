@@ -81,6 +81,21 @@ const MIGRATIONS = [
   // For links with a password. Some sites only tell the name of the file once they have it.
   `ALTER TABLE files ADD COLUMN link_password TEXT;
    ALTER TABLE files ADD COLUMN unnamed INTEGER NOT NULL DEFAULT 0;`,
+  // `notified` holds the events a download was in at the last look. Older downloads start with all, so they stay quiet.
+  `CREATE TABLE webhooks (
+     id INTEGER PRIMARY KEY,
+     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     name TEXT NOT NULL,
+     url TEXT NOT NULL,
+     headers TEXT NOT NULL,
+     body TEXT NOT NULL,
+     events TEXT NOT NULL,
+     enabled INTEGER NOT NULL,
+     last_at INTEGER,
+     last_error TEXT
+   );
+   ALTER TABLE packages ADD COLUMN notified TEXT NOT NULL DEFAULT '';
+   UPDATE packages SET notified = 'captcha password finished failed';`,
 ];
 
 function migrate(db: Db): void {

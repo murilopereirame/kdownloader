@@ -9,7 +9,7 @@ A download manager you run on your own computer and use from your browser. Paste
 - RAR, ZIP and 7z archives are unpacked when all parts are there. Locked ones are opened with your saved passwords.
 - HTTP proxies, SOCKS5 proxies and WireGuard VPNs, chosen for each site or each download. If one drops, its downloads pause. They never switch to your normal connection.
 - Accounts, each with their own list and folder.
-
+- Webhooks that tell you when a download needs a captcha or a password, finishes or fails.
 - Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes and AkiraBox. Folders work for the first three.
 - Pages behind a Cloudflare check are opened with [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr). When a site asks for a captcha, you solve it inside the app, in a browser that uses the same route as the download.
 
@@ -62,6 +62,29 @@ VikingFile, DataNodes and AkiraBox ask for a captcha for every file. The downloa
 1fichier refuses servers, proxies and VPNs, and gives one file at a time.
 
 Docker doesn't let Chromium use its own sandbox, so the container is what separates these pages from the rest of your computer.
+
+## Webhooks
+
+Under **Settings, Webhooks** each person can add addresses that get a message when one of their downloads needs a captcha, needs a password, finishes or fails. There are examples for Discord, Gotify, ntfy, Slack and Telegram, and you can write the headers and the body yourself for anything else that takes a POST request.
+
+These values are filled in, in the body and in the headers:
+
+| Value | Example |
+| --- | --- |
+| `{{event}}` | `captcha`, `password`, `finished` or `failed` |
+| `{{title}}` | `Captcha needed` |
+| `{{message}}` | `trip waits for a captcha from vikingfile.com.` |
+| `{{name}}` | Name of the download |
+| `{{file}}` | The file it is about, or the first one |
+| `{{site}}` | `vikingfile.com` |
+| `{{error}}` | What went wrong, only for `failed` |
+| `{{folder}}` | Where the files are |
+| `{{size}}`, `{{bytes}}` | `1.5 GB`, `1500000000` |
+| `{{time}}` | `2026-12-28T16:50:00.000Z` |
+
+In a JSON body, put text values between quotes. Special characters in them are escaped for you. For different messages, add a webhook for each event.
+
+Webhooks use your normal connection, not a proxy or VPN. A download of many parts sends one message for each event, not one for each part. When an address doesn't answer, KDownloader tries three more times within about three minutes. Tokens in the address and headers are stored unencrypted in the `data` folder.
 
 ## Settings in docker-compose
 
