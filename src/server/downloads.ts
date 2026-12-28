@@ -23,13 +23,15 @@ const SITE_ERRORS: Record<string, string> = {
   '8': "The site can't resume this file",
   '9': 'The disk is full',
   '13': 'A file with this name already exists',
+  '14': 'Could not write to the folder',
+  '15': 'Could not write to the folder',
   '16': 'Could not write to the folder',
   '17': 'Could not write to the folder',
   '18': 'Could not create the folder',
   '24': 'The site wants a login',
 };
 /** Codes for trouble on this side, or a site that can't do what's needed. A new link would not help. */
-const LINK_IS_FINE = new Set(['8', '9', '13', '16', '17', '18']);
+const LINK_IS_FINE = new Set(['8', '9', '13', '14', '15', '16', '17', '18']);
 const STALL_TICKS = 10;
 const ROUTE_RETRY_MS = 10_000;
 /** A page nobody looks at any more is closed after this time. */
@@ -513,7 +515,8 @@ export class Downloads {
     await this.aria2.forget(live.gid);
     if (routeDown) return this.#setStatus(id, 'waiting_route');
     if (row && live.from !== null && !LINK_IS_FINE.has(transfer.errorCode ?? '')) {
-      console.error(`${row.name} broke off: ${transfer.errorMessage || `aria2 error ${transfer.errorCode}`}`);
+      const reason = `${transfer.errorMessage || 'no reason given'} (aria2 error ${transfer.errorCode})`;
+      console.error(`${row.name} broke off at ${transfer.done} of ${transfer.total} bytes with up to ${live.split} connections: ${reason}`);
       const tooMany = live.split > 1;
       if (tooMany) this.#careful.add(this.#place(row));
       // The link may still work. It's checked before the next start, and only replaced when it doesn't.
@@ -573,6 +576,14 @@ export class Downloads {
   #turn(row: FileRow | undefined): string | null {
     const site = row && this.sites.for(row.url);
     return site?.oneAtATime ? this.#place(row!) : null;
+  }
+
+  /** Whether another file from the same site is downloading through the same route. */
+  #othersFrom(row: FileRow): boolean {
+    return [...this.#live.keys()].some((id) => {
+      const other = id === row.id ? undefined : this.#row(id);
+      return !!other && this.#place(other) === this.#place(row);
+    });
   }
 
   #place(row: FileRow): string {
@@ -667,15 +678,19 @@ export class Downloads {
       problem = error as Error;
     }
     if (!problem) return true;
+    console.error(`${row.name} has a link that failed its check: ${problem.message}`);
     if (!(problem instanceof SiteError) && this.#mayTryAgain(row)) throw new SiteWait('The site does not answer to the link', 20);
-    console.error(`${row.name} needs a new link: ${problem.message}`);
+    console.error(`${row.name} needs a new link`);
     return false;
   }
 
   /** Counts the times a link failed without any progress. When a new one takes a captcha, the old one gets a few more tries. */
   #mayTryAgain(row: FileRow): boolean {
+    const needsPerson = !this.sites.for(row.url)?.link;
+    // The site may only be busy with another file for this address. A new captcha would not help then.
+    if (needsPerson && this.#othersFrom(row)) return true;
     const doubts = (this.#doubts.get(row.id) ?? 0) + 1;
-    const again = !this.sites.for(row.url)?.link && doubts < MAX_DOUBTS;
+    const again = needsPerson && doubts < MAX_DOUBTS;
     if (again) this.#doubts.set(row.id, doubts);
     else this.#doubts.delete(row.id);
     return again;
