@@ -26,6 +26,8 @@ let file: Awaited<ReturnType<typeof fileSite>>;
 let server: http.Server;
 let proxy: Awaited<ReturnType<typeof httpProxy>>;
 let easy = false;
+/** How often the real link was only looked at. */
+let checks = 0;
 
 const site: Site = {
   matches: (url) => url.pathname.startsWith('/page/'),
@@ -35,12 +37,14 @@ const site: Site = {
 
 beforeEach(async () => {
   file = await fileSite(2 * 1024 * 1024);
+  checks = 0;
   server = http.createServer((req, res) => {
     if (req.url!.startsWith('/page/')) {
       return void res.writeHead(200, { 'content-type': 'text/html' }).end(easy ? PAGE.replace('response"', 'response" value="x"') : PAGE);
     }
     if (req.url === '/setup.exe') return void res.writeHead(200, { 'content-disposition': 'attachment', 'content-length': 9 }).end('unwanted!');
     if (req.url !== '/real' || !req.headers.cookie?.includes('visitor=yes')) return void res.writeHead(404, { 'content-type': 'text/html' }).end();
+    if (req.headers.range === 'bytes=0-0') checks++;
     const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
     const from = Number(range?.[1] ?? 0);
     const to = Math.min(Number(range?.[2] || Infinity), file.data.length - 1);
@@ -79,7 +83,7 @@ describe.skipIf(!browserPath && !process.env.CI)('captcha browser', () => {
     expect(sha(kd.read('sam', 'a.bin'))).toBe(sha(file.data));
   });
 
-  it('lets a person solve the captcha, then downloads through the same route', async () => {
+  it('lets a person solve the captcha, then downloads right away through the same route', async () => {
     easy = false;
     await add(call, [`http://${HOST}/page/a.bin`]);
     const [{ id }] = (await status('captcha')) as [{ id: number }];
@@ -91,16 +95,26 @@ describe.skipIf(!browserPath && !process.env.CI)('captcha browser', () => {
     await eve('POST', '/api/login', { username: 'eve', password: 'correct horse' });
     expect((await eve('GET', `${page}?after=0`)).status).toBe(404);
 
+    // The only place is taken, but the link would run out while it waits.
+    await call('PUT', '/api/settings', { maxActive: 1, connections: 4 });
+    file.rate = 20_000;
+    await add(call, [`${file.url}/slow.bin`], 1);
+    const named = async (name: string) => (await files(call)).filter((one) => one.name === name);
+    await until(() => named('slow.bin'), ([slow]) => slow!.status === 'active');
+
     // The click has to land on the box however much of the screen Chromium takes for itself.
     await until(
       async () => {
         await call('POST', `${page}/input`, { events: [{ type: 'move', x: 130, y: 180 }, { type: 'down', x: 130, y: 180 }, { type: 'up', x: 130, y: 180 }] });
         await new Promise((resolve) => setTimeout(resolve, 500));
-        return files(call);
+        return named('a.bin');
       },
       ([first]) => first!.status !== 'captcha',
     );
-    await status('done');
+    await until(() => named('a.bin'), ([first]) => first!.status === 'done');
+    expect((await named('slow.bin'))[0]!.status).toBe('active');
+    // Once while it was found, and not again.
+    expect(checks).toBe(1);
     expect(sha(kd.read('sam', 'a.bin'))).toBe(sha(file.data));
     expect((await call('POST', page, { width: 800, height: 600 })).status).toBe(409);
   });

@@ -23,18 +23,24 @@ const SITE_ERRORS: Record<string, string> = {
   '8': "The site can't resume this file",
   '9': 'The disk is full',
   '13': 'A file with this name already exists',
+  '14': 'Could not write to the folder',
+  '15': 'Could not write to the folder',
   '16': 'Could not write to the folder',
   '17': 'Could not write to the folder',
   '18': 'Could not create the folder',
   '24': 'The site wants a login',
 };
 /** Codes for trouble on this side, or a site that can't do what's needed. A new link would not help. */
-const LINK_IS_FINE = new Set(['8', '9', '13', '16', '17', '18']);
+const LINK_IS_FINE = new Set(['8', '9', '13', '14', '15', '16', '17', '18']);
 const STALL_TICKS = 10;
 const ROUTE_RETRY_MS = 10_000;
 /** A page nobody looks at any more is closed after this time. */
 const PAGE_IDLE_MS = 45_000;
 const MAX_PAGES = 3;
+/** How long a link that somebody solved a captcha for counts as new. */
+const FRESH_MS = 120_000;
+/** How often a link from a captcha may fail before somebody has to solve a new one. */
+const MAX_DOUBTS = 3;
 
 interface FileRow {
   id: number;
@@ -72,6 +78,8 @@ interface Live {
   speed: number;
   connections: number;
   stalled: number;
+  /** The most connections it may use. */
+  split: number;
   /** Bytes at the start, for a link that came from a page. */
   from: number | null;
 }
@@ -101,6 +109,12 @@ export class Downloads {
   /** Stops the search for a direct link. */
   #preparing = new Map<number, AbortController>();
   #looking = new Map<number, Looking>();
+  /** When somebody solved the captcha for a file that didn't start yet. */
+  #fresh = new Map<number, number>();
+  /** How often the link of a file failed since the last progress. */
+  #doubts = new Map<number, number>();
+  /** Routes and sites where a download with several connections broke off. They get one from then on. */
+  #careful = new Set<string>();
   #timer: NodeJS.Timeout | null = null;
   #ticking: Promise<void> | null = null;
   #lastRouteRetry = 0;
@@ -500,10 +514,16 @@ export class Downloads {
     this.#live.delete(id);
     await this.aria2.forget(live.gid);
     if (routeDown) return this.#setStatus(id, 'waiting_route');
-    if (live.from !== null && !LINK_IS_FINE.has(transfer.errorCode ?? '')) {
+    if (row && live.from !== null && !LINK_IS_FINE.has(transfer.errorCode ?? '')) {
+      const reason = `${transfer.errorMessage || 'no reason given'} (aria2 error ${transfer.errorCode})`;
+      console.error(`${row.name} broke off at ${transfer.done} of ${transfer.total} bytes with up to ${live.split} connections: ${reason}`);
+      const tooMany = live.split > 1;
+      if (tooMany) this.#careful.add(this.#place(row));
+      // The link may still work. It's checked before the next start, and only replaced when it doesn't.
+      if (transfer.done > live.from) this.#doubts.delete(id);
+      if (tooMany || transfer.done > live.from) return this.#setStatus(id, 'queued');
+      if (this.#mayTryAgain(row)) return this.#waitForSite(id, 'The site does not answer to the link', 20);
       this.#saveLink(id, null);
-      // The link ran out on the way. The page gives a new one.
-      if (transfer.done > live.from) return this.#setStatus(id, 'queued');
     }
     this.#setStatus(id, 'failed', known ?? (transfer.errorMessage?.slice(0, 200) || 'The connection was lost'));
   }
@@ -533,7 +553,8 @@ export class Downloads {
   async #schedule(): Promise<void> {
     const { maxActive, connections } = this.settings();
     let free = maxActive - this.#live.size - this.#busy.size;
-    if (free <= 0) return;
+    for (const [id, at] of this.#fresh) if (Date.now() - at > FRESH_MS) this.#fresh.delete(id);
+    if (free <= 0 && !this.#fresh.size) return;
     // Files with a link go first, because links from a captcha don't last.
     const rows = this.db
       .prepare(`${FILE_ROW} WHERE f.status = 'queued' ORDER BY f.link IS NULL, f.id`)
@@ -541,7 +562,8 @@ export class Downloads {
     const taken = new Set([...this.#live.keys(), ...this.#busy.keys()].map((id) => this.#turn(this.#row(id))));
     for (const row of rows) {
       const turn = this.#turn(row);
-      if (free <= 0) break;
+      // Links from a captcha run out while they wait, so these start even when every place is taken.
+      if (free <= 0 && !this.#fresh.has(row.id)) continue;
       if (this.#busy.has(row.id) || (turn && taken.has(turn))) continue;
       taken.add(turn);
       free--;
@@ -553,7 +575,19 @@ export class Downloads {
   /** Files with the same turn have to go one after the other. */
   #turn(row: FileRow | undefined): string | null {
     const site = row && this.sites.for(row.url);
-    return site?.oneAtATime ? `${row!.route_id} ${new URL(row!.url).hostname}` : null;
+    return site?.oneAtATime ? this.#place(row!) : null;
+  }
+
+  /** Whether another file from the same site is downloading through the same route. */
+  #othersFrom(row: FileRow): boolean {
+    return [...this.#live.keys()].some((id) => {
+      const other = id === row.id ? undefined : this.#row(id);
+      return !!other && this.#place(other) === this.#place(row);
+    });
+  }
+
+  #place(row: FileRow): string {
+    return `${row.route_id} ${new URL(row.url).hostname}`;
   }
 
   async #begin(row: FileRow, connections: number): Promise<void> {
@@ -575,9 +609,10 @@ export class Downloads {
       }
       const proxy = await this.network.proxyFor(row.route_id);
       mkdirSync(row.dir, { recursive: true });
-      const gid = await this.aria2.add(link, row.dir, row.name, Math.min(connections, site?.connections ?? 16), proxy);
+      const split = site && this.#careful.has(this.#place(row)) ? 1 : Math.min(connections, site?.connections ?? 16);
+      const gid = await this.aria2.add(link, row.dir, row.name, split, proxy);
       if (this.#status(row.id) !== (site ? 'preparing' : 'queued')) return void (await this.aria2.remove(gid));
-      this.#live.set(row.id, { gid, speed: 0, connections: 0, stalled: 0, from: site ? row.done : null });
+      this.#live.set(row.id, { gid, speed: 0, connections: 0, stalled: 0, split, from: site ? row.done : null });
       this.#setStatus(row.id, 'active');
     } catch (error) {
       // Paused or removed meanwhile.
@@ -589,7 +624,7 @@ export class Downloads {
       else if (error instanceof SiteWait) this.#waitForSite(row.id, error.message, error.seconds);
       else if (error instanceof SiteError) this.#setStatus(row.id, 'failed', error.message);
       else {
-        console.error(error);
+        console.error(`${row.name} could not start:`, error);
         if (!site) this.#setStatus(row.id, 'failed', 'Could not start this download');
         else if (await this.network.canReach(row.route_id, row.url)) this.#waitForSite(row.id, 'The site did not answer', 60);
         else this.#setStatus(row.id, 'waiting_route');
@@ -611,7 +646,9 @@ export class Downloads {
   async #findLink(row: FileRow, signal: AbortSignal): Promise<DirectLink> {
     if (row.link) {
       const link = JSON.parse(row.link) as DirectLink;
-      if (!(await this.#problemWith(row, link, signal))) return link;
+      // Checked when it was found. Some sites don't like it when a link is opened again right away.
+      if (this.#fresh.delete(row.id)) return link;
+      if (await this.#stillWorks(row, link, signal)) return link;
       this.#saveLink(row.id, null);
     }
     try {
@@ -629,6 +666,34 @@ export class Downloads {
     const link = await this.browser.fetch(options, signal);
     if (!link) throw new NeedsBrowser('A person has to solve a captcha');
     return link;
+  }
+
+  /** Whether a link from before can be used again. One that took a captcha gets a few chances. */
+  async #stillWorks(row: FileRow, link: DirectLink, signal: AbortSignal): Promise<boolean> {
+    let problem: Error | null;
+    try {
+      problem = await this.#problemWith(row, link, signal);
+    } catch (error) {
+      if (signal.aborted || error instanceof SiteWait || error instanceof RouteUnavailable) throw error;
+      problem = error as Error;
+    }
+    if (!problem) return true;
+    console.error(`${row.name} has a link that failed its check: ${problem.message}`);
+    if (!(problem instanceof SiteError) && this.#mayTryAgain(row)) throw new SiteWait('The site does not answer to the link', 20);
+    console.error(`${row.name} needs a new link`);
+    return false;
+  }
+
+  /** Counts the times a link failed without any progress. When a new one takes a captcha, the old one gets a few more tries. */
+  #mayTryAgain(row: FileRow): boolean {
+    const needsPerson = !this.sites.for(row.url)?.link;
+    // The site may only be busy with another file for this address. A new captcha would not help then.
+    if (needsPerson && this.#othersFrom(row)) return true;
+    const doubts = (this.#doubts.get(row.id) ?? 0) + 1;
+    const again = needsPerson && doubts < MAX_DOUBTS;
+    if (again) this.#doubts.set(row.id, doubts);
+    else this.#doubts.delete(row.id);
+    return again;
   }
 
   async #pageOptions(row: FileRow, signal: AbortSignal, width: number, height: number) {
@@ -666,6 +731,8 @@ export class Downloads {
       if (this.#looking.get(fileId)?.page === page) this.#looking.delete(fileId);
       if (!link || this.#status(fileId) !== 'captcha') return;
       this.#saveLink(fileId, link);
+      this.#fresh.set(fileId, Date.now());
+      this.#doubts.delete(fileId);
       this.#setStatus(fileId, 'queued');
       void this.tick();
     });

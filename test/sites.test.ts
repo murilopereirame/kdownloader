@@ -112,6 +112,43 @@ describe('sites', () => {
     server.close();
   });
 
+  it('keeps the link when several connections make a download break off, and goes on with one', async () => {
+    let links = 0;
+    let angry = false;
+    const open = new Set<http.ServerResponse>();
+    const server = http.createServer(async (req, res) => {
+      const [, from, to] = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? 'bytes=0-')!;
+      const check = req.headers.range === 'bytes=0-0';
+      // aria2 closes its first request and asks again when it goes on. A site may see that close a bit late.
+      if (!check && open.size) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (check) angry = false;
+      else if (open.size) {
+        angry = true;
+        for (const other of open) other.destroy();
+      }
+      if (angry) return void res.writeHead(403).end();
+      const data = site.data.subarray(Number(from), to ? Number(to) + 1 : undefined);
+      res.writeHead(req.headers.range ? 206 : 200, {
+        'content-length': data.length,
+        'accept-ranges': 'bytes',
+        ...(req.headers.range ? { 'content-range': `bytes ${from}-${Number(from) + data.length - 1}/${site.data.length}` } : {}),
+      });
+      if (check) return void res.end(data);
+      open.add(res);
+      res.on('close', () => open.delete(res));
+      res.write(data.subarray(0, 100_000));
+      setTimeout(() => res.end(data.subarray(100_000)), 500);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await start({ sites: [pages(async () => ({ url: `${origin}/${++links}`, headers: {} }))] });
+    await add(call, [`${site.url}/page/a.bin`]);
+    await status('done');
+    expect(links).toBe(1);
+    expect(sha(kd!.read('sam', 'a.bin'))).toBe(sha(site.data));
+    server.close();
+  });
+
   it('never saves a web page as the file', async () => {
     await start({ sites: [pages(async () => ({ url: `${site.url}/page`, headers: {} }))] });
     await add(call, [`${site.url}/page/a.bin`]);
