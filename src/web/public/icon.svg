@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" rx="4" fill="#1a2632"/><path d="M10 4v8M6.5 8.5L10 12l3.5-3.5M5 15.5h10" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>KDownloader</title>
+  <linearGradient id="g" x2="0" y2="1"><stop stop-color="#3b76f6"/><stop offset="1" stop-color="#1d43c9"/></linearGradient>
+  <rect width="64" height="64" rx="15" fill="url(#g)"/>
+  <path d="M17.5 13h5a2.5 2.5 0 0 1 2.5 2.5v5.7a2.5 2.5 0 0 1-2.5 2.5h-5a2.5 2.5 0 0 1-2.5-2.5v-5.7a2.5 2.5 0 0 1 2.5-2.5zm0 13.7h5a2.5 2.5 0 0 1 2.5 2.5v5.7a2.5 2.5 0 0 1-2.5 2.5h-5a2.5 2.5 0 0 1-2.5-2.5v-5.7a2.5 2.5 0 0 1 2.5-2.5zm0 13.6h5a2.5 2.5 0 0 1 2.5 2.5v5.7a2.5 2.5 0 0 1-2.5 2.5h-5a2.5 2.5 0 0 1-2.5-2.5v-5.7a2.5 2.5 0 0 1 2.5-2.5z" fill="#fff"/>
+  <path d="M47 16 32 32l13 14m2.5-12.5v15h-15" fill="none" stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

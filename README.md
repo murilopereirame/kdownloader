@@ -1,6 +1,16 @@
-# KDownloader
+<p align="center">
+  <img src="src/web/public/icon.svg" alt="" width="112" />
+</p>
+<h1 align="center">KDownloader</h1>
+<p align="center">
+  A download manager you run on your own computer and use from your browser.<br />
+  Paste links, pick how they reach the internet, and leave it running.
+</p>
 
-A download manager you run on your own computer and use from your browser. Paste links, pick how they reach the internet, and leave it running.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/downloads-dark.png" />
+  <img src="docs/screenshots/downloads-light.png" alt="The list of downloads. Each has a bar with one block for each file, its speed, and buttons to pause and remove it." />
+</picture>
 
 **Works now**
 
@@ -16,6 +26,17 @@ A download manager you run on your own computer and use from your browser. Paste
 **Not there yet**
 
 - Paid accounts for these sites.
+
+## Screenshots
+
+The page comes in light and dark. It follows your device until you pick one under **Theme**.
+
+| | Light | Dark |
+| --- | --- | --- |
+| Downloads | ![Downloads, light](docs/screenshots/downloads-light.png) | ![Downloads, dark](docs/screenshots/downloads-dark.png) |
+| Add links | ![Add links, light](docs/screenshots/add-links-light.png) | ![Add links, dark](docs/screenshots/add-links-dark.png) |
+| Settings | ![Settings, light](docs/screenshots/settings-light.png) | ![Settings, dark](docs/screenshots/settings-dark.png) |
+| On a phone | <img src="docs/screenshots/phone-light.png" alt="Downloads on a phone, light" width="260" /> | <img src="docs/screenshots/phone-dark.png" alt="Downloads on a phone, dark" width="260" /> |
 
 ## Start
 
@@ -109,4 +130,4 @@ npm run dev:web      # in another, then open http://localhost:5173
 npm test
 ```
 
-The server is in `src/server`, the web page in `src/web`. The tests run real downloads against small local sites and proxies. Set `BROWSER_PATH` to your Chrome or Chromium to include the tests of the captcha browser. Each file site has its own file in `src/server/sites`.
+The server is in `src/server`, the web page in `src/web`. The page is made with [Svelte](https://svelte.dev) and [shadcn-svelte](https://www.shadcn-svelte.com), whose components are in `src/web/lib/components/ui`. Add more with `npx shadcn-svelte@latest add <name>`. The colors are in `src/web/app.css`. The tests run real downloads against small local sites and proxies. Set `BROWSER_PATH` to your Chrome or Chromium to include the tests of the captcha browser. Each file site has its own file in `src/server/sites`.

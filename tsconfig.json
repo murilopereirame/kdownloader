@@ -1,0 +1,7 @@
+{
+  "files": [],
+  "references": [{ "path": "./tsconfig.server.json" }, { "path": "./tsconfig.web.json" }],
+  "compilerOptions": {
+    "paths": { "$lib": ["./src/web/lib"], "$lib/*": ["./src/web/lib/*"] }
+  }
+}
