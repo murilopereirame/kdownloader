@@ -1,0 +1,232 @@
+import { useState } from 'react';
+import type { DownloadsView, FileView, PackageView } from '../shared/types.js';
+import { api, useAction, useLoad } from './api.js';
+import { bytes, duration } from './format.js';
+import { Dialog, Icon, IconButton, Problem } from './ui.js';
+
+type Group = 'Active' | 'Waiting' | 'Done';
+const TABS = ['All', 'Active', 'Waiting', 'Done'] as const;
+const sum = (files: FileView[], key: 'total' | 'done' | 'speed') => files.reduce((total, file) => total + file[key], 0);
+
+interface Summary {
+  group: Group;
+  status: string;
+  detail: string;
+  attention: boolean;
+  running: boolean;
+}
+
+function summarize({ files, route, folder }: PackageView): Summary {
+  const count = (status: FileView['status']) => files.filter((file) => file.status === status).length;
+  const total = sum(files, 'total');
+  const left = total - sum(files, 'done');
+  const speed = sum(files, 'speed');
+  const base = { attention: false, running: false };
+  if (count('done') === files.length) return { ...base, group: 'Done', status: 'Done', detail: `In ${folder}` };
+  if (count('active')) {
+    const known = files.every((file) => file.total > 0);
+    const detail = speed && known ? `About ${duration(left / speed)} left` : `${count('active')} running`;
+    return { ...base, running: true, group: 'Active', status: speed ? `${bytes(speed)}/s` : 'Connecting', detail };
+  }
+  if (count('waiting_route')) {
+    return { ...base, attention: true, running: true, group: 'Waiting', status: `${route} is down`, detail: 'Goes on when it is back' };
+  }
+  if (count('queued')) return { ...base, running: true, group: 'Waiting', status: 'Queued', detail: 'Waiting for a free place' };
+  if (count('failed')) {
+    const error = files.find((file) => file.status === 'failed')?.error ?? '';
+    return { ...base, attention: true, group: 'Waiting', status: count('failed') > 1 ? `${count('failed')} files failed` : 'Failed', detail: error };
+  }
+  return { ...base, group: 'Waiting', status: 'Paused', detail: 'Resumes where it stopped' };
+}
+
+function fileStatus(file: FileView): string {
+  const percent = file.total ? `${Math.floor((file.done / file.total) * 100)}%` : '';
+  switch (file.status) {
+    case 'done':
+      return 'Done';
+    case 'active':
+      return [percent, file.connections === 1 ? '1 connection' : `${file.connections} connections`].filter(Boolean).join(', ');
+    case 'paused':
+      return percent ? `Paused at ${percent}` : 'Paused';
+    case 'waiting_route':
+      return 'Waiting for the route';
+    case 'failed':
+      return file.error ?? 'Failed';
+    default:
+      return 'Queued';
+  }
+}
+
+const hostOf = (url: string) => new URL(url).hostname.replace(/^www\./, '');
+
+/** One block for each part of the package. */
+function Parts({ files }: { files: FileView[] }) {
+  const done = files.filter((file) => file.status === 'done').length;
+  return (
+    <div className={files.length > 40 ? 'parts dense' : 'parts'} role="img" aria-label={`${done} of ${files.length} files finished`}>
+      {files.map((file) => (
+        <span key={file.id} className={file.status}>
+          <span style={{ width: file.status === 'done' ? '100%' : `${file.total ? (file.done / file.total) * 100 : 0}%` }} />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function Row({ pack, onChange, onRemove }: { pack: PackageView; onChange: () => Promise<void>; onRemove: () => void }) {
+  const [open, setOpen] = useState(false);
+  const { busy, error, run } = useAction();
+  const { files } = pack;
+  const { status, detail, attention, running, group } = summarize(pack);
+  const total = sum(files, 'total');
+  const finished = files.filter((file) => file.status === 'done').length;
+  const hosts = [...new Set(files.map((file) => hostOf(file.url)))].join(', ');
+  const verb = running ? 'Pause' : 'Resume';
+  const act = () =>
+    void run(async () => {
+      await api('POST', `/downloads/${pack.id}/${verb.toLowerCase()}`);
+      await onChange();
+    });
+  return (
+    <article>
+      <div className="row">
+        <div className="what">
+          <h2>{pack.name}</h2>
+          <p>{pack.route === 'Direct' ? hosts : `${hosts} · via ${pack.route}`}</p>
+        </div>
+        <div className="progress">
+          <Parts files={files} />
+          <p>
+            <span>{files.length > 1 ? `${finished} of ${files.length} files` : 'Single file'}</span>
+            <span>{group === 'Done' ? bytes(total) : total ? `${bytes(sum(files, 'done'))} of ${bytes(total)}` : ''}</span>
+          </p>
+        </div>
+        <div className={attention ? 'state attention' : 'state'}>
+          <strong>{status}</strong>
+          <p>{detail}</p>
+        </div>
+        <div className="actions">
+          {group !== 'Done' && (
+            <IconButton icon={running ? 'pause' : 'play'} label={`${verb} ${pack.name}`} disabled={busy} onClick={act} />
+          )}
+          <IconButton icon="trash" label={`Remove ${pack.name}`} onClick={onRemove} />
+          <IconButton
+            icon={open ? 'up' : 'down'}
+            label={`${open ? 'Hide' : 'Show'} files in ${pack.name}`}
+            kind="quiet"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+          />
+        </div>
+      </div>
+      <Problem>{error}</Problem>
+      {open && (
+        <ul>
+          {files.map((file) => (
+            <li key={file.id}>
+              <span className="name">{file.name}</span>
+              <span className="how">{fileStatus(file)}</span>
+              <span className="size">{file.total ? bytes(file.total) : ''}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
+
+function RemoveDialog({ pack, onClose, onDone }: { pack: PackageView; onClose: () => void; onDone: () => Promise<void> }) {
+  const [files, setFiles] = useState(false);
+  const { busy, error, run } = useAction();
+  const hasFinished = pack.files.some((file) => file.status === 'done');
+  const unfinished = pack.files.some((file) => file.status !== 'done');
+  const remove = () =>
+    void run(async () => {
+      await api('DELETE', `/downloads/${pack.id}?files=${files}`);
+      await onDone();
+      onClose();
+    });
+  return (
+    <Dialog
+      title={`Remove ${pack.name}?`}
+      onClose={onClose}
+      onSubmit={remove}
+      submit={{ icon: 'trash', label: 'Remove', kind: 'danger' }}
+      busy={busy}
+      error={error}
+    >
+      <p>It disappears from your list.{unfinished && ' Files that are not finished are deleted.'}</p>
+      {hasFinished && (
+        <label className="tick">
+          <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} />
+          Also delete the finished files from disk
+        </label>
+      )}
+    </Dialog>
+  );
+}
+
+export function Downloads() {
+  const { data, error, reload } = useLoad<DownloadsView>('/downloads', 1000);
+  const [tab, setTab] = useState<(typeof TABS)[number]>('All');
+  const [removing, setRemoving] = useState<PackageView | null>(null);
+  const action = useAction();
+  const packages = data?.packages ?? [];
+  const groups = packages.map((pack) => summarize(pack));
+  const running = groups.some((group) => group.running);
+  const paused = packages.some((pack) => pack.files.some((file) => file.status === 'paused'));
+  const speed = packages.reduce((total, pack) => total + sum(pack.files, 'speed'), 0);
+  const shown = packages.filter((_, i) => tab === 'All' || groups[i]!.group === tab);
+  const all = (verb: 'pause' | 'resume') =>
+    void action.run(async () => {
+      await api('POST', `/downloads/${verb}`);
+      await reload();
+    });
+  return (
+    <>
+      <div className="title">
+        <h1>Downloads</h1>
+        <span className="speed">{bytes(speed)}/s</span>
+        {running ? (
+          <IconButton icon="pause" label="Pause all" disabled={action.busy} onClick={() => all('pause')} />
+        ) : (
+          <IconButton icon="play" label="Resume all" disabled={action.busy || !paused} onClick={() => all('resume')} />
+        )}
+        <a className="icon-button primary" href="#/add" title="Add links" aria-label="Add links">
+          <Icon name="plus" />
+        </a>
+      </div>
+      <Problem>{error ?? action.error}</Problem>
+      <div className="tabs" role="group" aria-label="Filter">
+        {TABS.map((name) => (
+          <button key={name} type="button" aria-pressed={tab === name} onClick={() => setTab(name)}>
+            {name} {name === 'All' ? packages.length : groups.filter((group) => group.group === name).length}
+          </button>
+        ))}
+      </div>
+      {data && (
+        <>
+          <div className="panel list">
+            {shown.map((pack) => (
+              <Row key={pack.id} pack={pack} onChange={reload} onRemove={() => setRemoving(pack)} />
+            ))}
+            {!shown.length && (
+              <p className="empty">
+                {packages.length ? 'Nothing here right now.' : <>Your list is empty. <a href="#/add">Add your first links</a></>}
+              </p>
+            )}
+          </div>
+          <p className="legend">
+            <span>One block is one file:</span>
+            <span><i className="done" />done</span>
+            <span><i className="active" />downloading</span>
+            <span><i className="attention" />needs a look</span>
+            <span><i />queued</span>
+            <span className="free">{bytes(data.freeBytes)} free</span>
+          </p>
+        </>
+      )}
+      {removing && <RemoveDialog pack={removing} onClose={() => setRemoving(null)} onDone={reload} />}
+    </>
+  );
+}

@@ -1,0 +1,80 @@
+export type FileStatus = 'queued' | 'active' | 'paused' | 'waiting_route' | 'failed' | 'done';
+export type RouteType = 'direct' | 'http' | 'socks5' | 'vpn';
+export type Role = 'admin' | 'user';
+
+export interface FileView {
+  id: number;
+  name: string;
+  url: string;
+  status: FileStatus;
+  error: string | null;
+  total: number;
+  done: number;
+  speed: number;
+  connections: number;
+}
+
+export interface PackageView {
+  id: number;
+  name: string;
+  folder: string;
+  route: string;
+  files: FileView[];
+}
+
+export interface DownloadsView {
+  packages: PackageView[];
+  freeBytes: number;
+}
+
+export interface RouteView {
+  id: number;
+  name: string;
+  type: RouteType;
+  host: string | null;
+  port: number | null;
+  username: string | null;
+  hasPassword: boolean;
+  /** Set in docker-compose, so its address can't be edited or deleted in the app. */
+  managed: boolean;
+  /** False when a route from docker-compose is no longer configured. */
+  available: boolean;
+  exitIp: string | null;
+  location: string | null;
+  checkedAt: number | null;
+  checkError: string | null;
+  /** The route is up, but websites see the same address as without it. */
+  sameAsDirect: boolean;
+}
+
+export interface CheckedLink {
+  url: string;
+  host: string;
+  name: string;
+  size: number;
+  package: string;
+  routeId: number;
+  error: string | null;
+}
+
+export interface UserView {
+  id: number;
+  username: string;
+  role: Role;
+  downloads: number;
+}
+
+export interface SiteRule {
+  host: string;
+  routeId: number;
+}
+
+export interface Settings {
+  maxActive: number;
+  connections: number;
+}
+
+export interface SessionView {
+  setup: boolean;
+  user: { id: number; username: string; role: Role } | null;
+}
