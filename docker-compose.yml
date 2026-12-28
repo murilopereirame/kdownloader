@@ -1,0 +1,37 @@
+services:
+  kdownloader:
+    image: ghcr.io/murilopereirame/kdownloader:latest
+    # To build it yourself instead: docker compose up --build
+    build: .
+    restart: unless-stopped
+    ports:
+      # Only this computer can open it. Use "8080:8080" to allow others on your network.
+      - "127.0.0.1:8080:8080"
+    environment:
+      # On Linux, the user who should own the files. Find yours with "id".
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      # Filled in when you use the VPN below. See .env.example.
+      VPN_1: ${VPN_1:-}
+      VPN_1_NAME: ${VPN_1_NAME:-}
+    volumes:
+      - ./data:/data
+      - ${DOWNLOADS:-./downloads}:/downloads
+
+  # Optional. Starts only when COMPOSE_PROFILES=vpn is set in .env.
+  vpn:
+    image: qmcgaw/gluetun:v3
+    profiles: [vpn]
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      HTTPPROXY: "on"
+      HTTPPROXY_STEALTH: "on"
+    volumes:
+      # The WireGuard file from your VPN provider.
+      - ./wg0.conf:/gluetun/wireguard/wg0.conf:ro
