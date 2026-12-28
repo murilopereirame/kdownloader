@@ -15,7 +15,7 @@ A download manager you run on your own computer and use from your browser. Paste
 
 **Not there yet**
 
-- Links with a password, and paid accounts for these sites.
+- Paid accounts for these sites.
 
 ## Start
 
@@ -48,6 +48,12 @@ For a second location, copy the `vpn` service under a new name with its own Wire
 ## Use a proxy
 
 Add it in the app under **Settings, Routes**. A user name and password are optional. They are stored unencrypted in the `data` folder, like your archive passwords, so keep that folder private.
+
+## Links with a password
+
+When a link has a password, **Add links** shows a field for it. This works for 1fichier, Gofile, MediaFire and Rootz. For DataNodes you type it on the page that opens for the captcha. If a password turns out to be wrong, the download waits, and its key button takes a new one.
+
+1fichier only tells the name of a locked file when its download starts. Until then the app shows the code of the link. Several locked links added together stay together, so the parts of an archive still get unpacked.
 
 ## Captchas
 

@@ -17,6 +17,7 @@ export interface Page {
 interface Options {
   headers?: Record<string, string>;
   form?: Record<string, string>;
+  json?: unknown;
   method?: 'GET' | 'POST';
 }
 
@@ -32,6 +33,8 @@ export class Web {
     private signal: AbortSignal,
     /** Shared by all requests on this route, for things like guest accounts. */
     private kept: Map<string, { value: Promise<unknown>; until: number }>,
+    /** The password of the link, or nothing. */
+    readonly password = '',
   ) {}
 
   async page(url: string, options: Options = {}): Promise<Page> {
@@ -74,19 +77,20 @@ export class Web {
     this.kept.delete(key);
   }
 
-  async #request(url: string, { headers, form, method }: Options): Promise<Page> {
+  async #request(url: string, { headers, form, json, method }: Options): Promise<Page> {
     const dispatcher = (await this.network.dispatcherFor(this.routeId)).compose(interceptors.redirect({ maxRedirections: 10 }));
+    const body = form ? new URLSearchParams(form).toString() : json === undefined ? null : JSON.stringify(json);
     const response = await request(url, {
       dispatcher,
-      method: method ?? (form ? 'POST' : 'GET'),
+      method: method ?? (body === null ? 'GET' : 'POST'),
       headers: {
         'user-agent': USER_AGENT,
         'accept-language': 'en',
         'accept-encoding': 'identity',
-        ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
+        ...(body === null ? {} : { 'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json' }),
         ...headers,
       },
-      body: form ? new URLSearchParams(form).toString() : null,
+      body,
       signal: AbortSignal.any([this.signal, AbortSignal.timeout(30_000)]),
     });
     const history = (response.context as { history?: URL[] } | undefined)?.history;
@@ -101,7 +105,7 @@ export class Web {
     const page = { status: response.statusCode, url: history?.at(-1)?.href ?? url, text };
     if (!isChallenge(response.statusCode, response.headers, text)) return page;
     // It can only open pages. Its answer to anything else would be for another request.
-    const solved = form || headers || method === 'POST' ? null : await this.flaresolverr?.get(url, this.routeId, this.signal);
+    const solved = body !== null || headers || method === 'POST' ? null : await this.flaresolverr?.get(url, this.routeId, this.signal);
     if (!solved) throw new NeedsBrowser('Cloudflare wants to see a browser');
     return solved;
   }

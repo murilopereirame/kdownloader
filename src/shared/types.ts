@@ -9,6 +9,8 @@ export type FileStatus =
   | 'waiting_site'
   /** Somebody has to solve a captcha. */
   | 'captcha'
+  /** The link has a password that nobody gave, or that was wrong. */
+  | 'password'
   | 'failed'
   | 'done';
 export type RouteType = 'direct' | 'http' | 'socks5' | 'vpn';
@@ -85,6 +87,10 @@ export interface CheckedLink {
   package: string;
   routeId: number;
   error: string | null;
+  /** Whether the link asks for a password. */
+  locked: boolean;
+  /** Whether the name is made up, because the site only tells it when the download starts. */
+  unnamed: boolean;
 }
 
 export interface UserView {

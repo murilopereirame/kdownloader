@@ -78,6 +78,9 @@ const MIGRATIONS = [
   // Where a page led last time, and when to ask a site again that wanted a break.
   `ALTER TABLE files ADD COLUMN link TEXT;
    ALTER TABLE files ADD COLUMN retry_at INTEGER;`,
+  // For links with a password. Some sites only tell the name of the file once they have it.
+  `ALTER TABLE files ADD COLUMN link_password TEXT;
+   ALTER TABLE files ADD COLUMN unnamed INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 function migrate(db: Db): void {

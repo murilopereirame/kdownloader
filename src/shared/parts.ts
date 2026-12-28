@@ -34,15 +34,21 @@ export interface Group<T> {
   items: T[];
 }
 
-/** Groups the parts of each split archive. Every other file stays on its own. */
-export function groupParts<T extends { name: string }>(items: T[]): Group<T>[] {
+/**
+ * Groups the parts of each split archive. Every other file stays on its own.
+ * Files without a real name yet stay together, because they may well be parts of one archive.
+ */
+export function groupParts<T extends { name: string; unnamed?: boolean }>(items: T[]): Group<T>[] {
   const sets = new Map<string, Group<T>>();
   for (const { name } of items) {
     const part = partOf(name);
     if (part && !sets.has(keyOf(part))) sets.set(keyOf(part), { name: part.stem, items: [] });
   }
   const groups: Group<T>[] = [];
+  const unnamed = items.filter((item) => item.unnamed);
+  if (unnamed.length > 1) groups.push({ name: `${unnamed.length} locked files`, items: unnamed });
   for (const item of items) {
+    if (item.unnamed && unnamed.length > 1) continue;
     const part = partOf(item.name) ?? headOf(item.name);
     const set = part ? sets.get(keyOf(part)) : undefined;
     if (!set) {

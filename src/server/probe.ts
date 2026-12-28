@@ -4,7 +4,7 @@ import { groupParts } from '../shared/parts.js';
 import { fileNameFrom } from './names.js';
 import { type Network, RouteUnavailable } from './network.js';
 import { USER_AGENT } from './sites/web.js';
-import { SiteError, SiteWait } from './sites/site.js';
+import { NeedsPassword, SiteError, SiteWait } from './sites/site.js';
 import type { Sites } from './sites/index.js';
 
 export interface Peek {
@@ -69,19 +69,19 @@ export async function peek(
 
 /** What to tell the person when a link could not be looked up. */
 export function explain(error: unknown, signal: AbortSignal): string {
-  if (error instanceof SiteError || error instanceof SiteWait || error instanceof RouteUnavailable) return error.message;
+  if (error instanceof SiteError || error instanceof NeedsPassword || error instanceof SiteWait || error instanceof RouteUnavailable) return error.message;
   return signal.aborted ? 'No answer in time' : 'Could not connect through this route';
 }
 
-async function probe(network: Network, sites: Sites, url: string, routeId: number): Promise<CheckedLink[]> {
+async function probe(network: Network, sites: Sites, url: string, routeId: number, password: string): Promise<CheckedLink[]> {
   const { hostname } = new URL(url);
   const host = hostname.replace(/^www\./, '');
-  const link: CheckedLink = { url, host, name: fileNameFrom(undefined, url), size: 0, package: '', routeId, error: null };
+  const link: CheckedLink = { url, host, name: fileNameFrom(undefined, url), size: 0, package: '', routeId, error: null, locked: false, unnamed: false };
   const page = sites.isPage(url);
   // Folders and FlareSolverr take longer than a plain file.
   const signal = AbortSignal.timeout(page ? 100_000 : 25_000);
   try {
-    if (page) return (await sites.find(url, routeId, signal)).map((file) => ({ ...link, ...file }));
+    if (page) return (await sites.find(url, routeId, signal, password)).map((file) => ({ ...link, ...file }));
     const file = await peek(network, routeId, url, {}, signal);
     link.name = fileNameFrom(file.disposition, file.url);
     link.size = file.size;
@@ -89,13 +89,14 @@ async function probe(network: Network, sites: Sites, url: string, routeId: numbe
     else if (file.status >= 400 && file.status !== 416) link.error = `The site answered ${file.status}`;
     else if (!file.isFile) link.error = 'This is a web page, not a file';
   } catch (error) {
+    link.locked = error instanceof NeedsPassword;
     link.error = explain(error, signal);
   }
   return [link];
 }
 
-/** Looks up name and size of each link. With no route given, each site uses its own. */
-export async function checkLinks(network: Network, sites: Sites, urls: string[], routeId: number | null): Promise<CheckedLink[]> {
+/** Looks up name and size of each link. With no route given, each site uses its own. The password is for links that ask for one. */
+export async function checkLinks(network: Network, sites: Sites, urls: string[], routeId: number | null, password = ''): Promise<CheckedLink[]> {
   const results: CheckedLink[][] = new Array(urls.length);
   let next = 0;
   await Promise.all(
@@ -103,7 +104,7 @@ export async function checkLinks(network: Network, sites: Sites, urls: string[],
       while (next < urls.length) {
         const i = next++;
         const url = urls[i]!;
-        results[i] = await probe(network, sites, url, routeId ?? network.routeForHost(new URL(url).hostname));
+        results[i] = await probe(network, sites, url, routeId ?? network.routeForHost(new URL(url).hostname), password);
       }
     }),
   );

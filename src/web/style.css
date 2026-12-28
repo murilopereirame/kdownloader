@@ -116,8 +116,8 @@ nav a[aria-current] { background: var(--navy-raised); color: #fff; font-weight: 
 .parts > span > span { display: block; height: 100%; background: #74879a; }
 .parts .active > span { background: #3d6bf0; }
 .parts .done > span { background: #22303e; }
-.parts .failed, .parts .waiting_route, .parts .captcha { background: #e07a1f; }
-.parts .failed > span, .parts .waiting_route > span, .parts .captcha > span { background: #9a4400; }
+.parts .failed, .parts .waiting_route, .parts .captcha, .parts .password { background: #e07a1f; }
+.parts .failed > span, .parts .waiting_route > span, .parts .captcha > span, .parts .password > span { background: #9a4400; }
 .list ul { list-style: none; }
 .list li { display: flex; flex-wrap: wrap; gap: 4px 24px; padding: 9px 0; border-top: 1px solid var(--ground); font-size: 15px; }
 .list li .name { flex: 3 1 220px; min-width: 0; overflow-wrap: anywhere; }

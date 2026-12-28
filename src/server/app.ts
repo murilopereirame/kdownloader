@@ -123,16 +123,16 @@ export async function buildApp({ auth, network, sites, downloads, unpacker, webD
     );
 
     api.get('/api/downloads', async (request) => downloads.view(request.user));
-    api.post<{ Body: { text: string; routeId: number | null } }>(
+    api.post<{ Body: { text: string; routeId: number | null; password?: string } }>(
       '/api/check',
-      { schema: { body: object({ text: text(500_000), routeId: { anyOf: [id, { type: 'null' }] } }) } },
+      { schema: { body: object({ text: text(500_000), routeId: { anyOf: [id, { type: 'null' }] }, password: text(500, 0) }, ['text', 'routeId']) } },
       async (request) => {
         const { routeId } = request.body;
         if (routeId !== null && !network.exists(routeId)) throw new UserError('That route no longer exists.');
         const links = extractLinks(request.body.text);
         if (!links.length) throw new UserError('No links found. They start with http:// or https://.');
         if (links.length > MAX_LINKS) throw new UserError(`Add at most ${MAX_LINKS} links at a time.`);
-        return checkLinks(network, sites, links, routeId);
+        return checkLinks(network, sites, links, routeId, request.body.password);
       },
     );
     api.post<{ Body: UnpackChoice & { folder: string; items: (NewFile & { routeId: number })[] } }>(
@@ -148,38 +148,45 @@ export async function buildApp({ auth, network, sites, downloads, unpacker, webD
               type: 'array',
               minItems: 1,
               maxItems: MAX_LINKS,
-              items: object({
-                url: { ...text(8000), pattern: '^https?://' },
-                name: text(1000),
-                size: { type: 'integer', minimum: 0 },
-                routeId: id,
-              }),
+              items: object(
+                {
+                  url: { ...text(8000), pattern: '^https?://' },
+                  name: text(1000),
+                  size: { type: 'integer', minimum: 0 },
+                  routeId: id,
+                  linkPassword: text(500, 0),
+                  unnamed: { type: 'boolean' },
+                },
+                ['url', 'name', 'size', 'routeId'],
+              ),
             },
           }),
         },
       },
       async (request) => {
-        const items = request.body.items.map(({ url, name, size, routeId }) => {
-          if (!URL.canParse(url)) throw new UserError('One of the links is not valid.');
+        const items = request.body.items.map(({ routeId, ...file }) => {
+          if (!URL.canParse(file.url)) throw new UserError('One of the links is not valid.');
           if (!network.exists(routeId)) throw new UserError('That route no longer exists.');
-          return { file: { url, name, size }, routeId };
+          return { file, routeId };
         });
         downloads.add(request.user, items, request.body.folder, request.body);
         return { ok: true };
       },
     );
-    api.post<{ Params: { id: number }; Body: { text: string } }>(
+    api.post<{ Params: { id: number }; Body: { text: string; password?: string } }>(
       '/api/downloads/:id/parts',
-      { schema: { params, body: object({ text: text(500_000) }) } },
+      { schema: { params, body: object({ text: text(500_000), password: text(500, 0) }, ['text']) } },
       async (request) => {
         const routeId = downloads.routeOf(request.user, request.params.id);
         const links = extractLinks(request.body.text);
         if (!links.length) throw new UserError('No links found. They start with http:// or https://.');
         if (links.length > MAX_LINKS) throw new UserError(`Add at most ${MAX_LINKS} links at a time.`);
-        const checked = await checkLinks(network, sites, links, routeId);
+        const { password = '' } = request.body;
+        const checked = await checkLinks(network, sites, links, routeId, password);
         const bad = checked.find((link) => link.error);
         if (bad) throw new UserError(`${bad.name}: ${bad.error}`);
-        downloads.addParts(request.user, request.params.id, checked);
+        const files = checked.map((link) => ({ ...link, linkPassword: link.locked ? password : '' }));
+        downloads.addParts(request.user, request.params.id, files);
         return { ok: true };
       },
     );
@@ -188,6 +195,14 @@ export async function buildApp({ auth, network, sites, downloads, unpacker, webD
       { schema: { params, body: object({ password: text(500, 0) }) } },
       async (request) => {
         downloads.unpack(request.user, request.params.id, request.body.password);
+        return { ok: true };
+      },
+    );
+    api.post<{ Params: { id: number }; Body: { password: string } }>(
+      '/api/downloads/:id/link-password',
+      { schema: { params, body: object({ password: text(500) }) } },
+      async (request) => {
+        downloads.setLinkPassword(request.user, request.params.id, request.body.password);
         return { ok: true };
       },
     );

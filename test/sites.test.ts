@@ -3,7 +3,9 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sign } from '../src/server/sites/gofile.js';
 import { Sites } from '../src/server/sites/index.js';
-import { type Site, SiteWait } from '../src/server/sites/site.js';
+import { onefichier } from '../src/server/sites/onefichier.js';
+import { NeedsPassword, type Site, SiteWait } from '../src/server/sites/site.js';
+import type { Web } from '../src/server/sites/web.js';
 import { add, type Call, fileSite, files, httpProxy, kdownloader, sha, until } from './helpers.js';
 
 const HOST = 'files.example.invalid';
@@ -157,6 +159,73 @@ describe('sites', () => {
     await call('POST', '/api/downloads/pause');
     expect(stopped).toBe(true);
     expect((await files(call))[0]!.status).toBe('paused');
+  });
+
+  it('asks for the password of a link, and names the files once the site does', async () => {
+    const names: Record<string, string> = { '/page/1': 'trip.part1.rar', '/page/2': 'trip.part2.rar', '/page/3': 'notes.txt' };
+    const server = http.createServer((req, res) => {
+      const body = Buffer.from(names[req.url!]!);
+      res.writeHead(200, { 'content-disposition': `attachment; filename="${names[req.url!]}"`, 'content-length': body.length }).end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await start({
+      sites: [
+        {
+          matches: (url) => url.pathname.startsWith('/page/'),
+          find: async (url) => [{ url: url.href, name: `locked ${url.pathname.at(-1)}`, size: 0, locked: true, unnamed: true }],
+          link: async (url, web) => {
+            if (web.password !== 'sesame') throw new NeedsPassword(web.password);
+            return { url: url.href, headers: {} };
+          },
+          buttons: [],
+          oneAtATime: true,
+        },
+      ],
+    });
+    const text = Object.keys(names).map((path) => origin + path).join('\n');
+    const { body: checked } = await call('POST', '/api/check', { text, routeId: null });
+    expect(checked[0]).toMatchObject({ locked: true, unnamed: true, error: null, package: '3 locked files' });
+    const items = checked.map(({ url, name, size, routeId, unnamed }: any) => ({ url, name, size, routeId, unnamed, linkPassword: 'nope' }));
+    await call('POST', '/api/downloads', { folder: 'x', items, unpack: true, password: '', deleteArchives: false });
+
+    await until(() => files(call), (all) => all.every((file) => file.status === 'password' && file.error === 'Wrong password'));
+    const [{ id }] = (await call('GET', '/api/downloads')).body.packages;
+    expect((await call('POST', `/api/downloads/${id}/link-password`, { password: 'sesame' })).status).toBe(200);
+    await until(() => files(call), (all) => all.every((file) => file.status === 'done'));
+
+    const { packages } = (await call('GET', '/api/downloads')).body;
+    expect(packages.map((pack: any) => [pack.name, pack.files.map((file: any) => file.name)]).sort()).toEqual([
+      ['notes.txt', ['notes.txt']],
+      ['trip', ['trip.part1.rar', 'trip.part2.rar']],
+    ]);
+    expect(packages.find((pack: any) => pack.name === 'notes.txt').unpack.status).toBe('none');
+    expect(kd!.read('sam', 'x', 'trip', 'trip.part2.rar').toString()).toBe('trip.part2.rar');
+    server.close();
+  });
+
+  it("goes through 1fichier's form, with a password when it asks for one", async () => {
+    const form = (inputs: string) => `<script>var ct = 60;</script><form id="f1" method="post" action="https://1fichier.com/?abc123">${inputs}
+      <input type="checkbox" name="dl_no_ssl" /><button id="dlw" disabled="disabled">Free download</button></form>`;
+    const asks = form('<input type="password" name="pass" value="" />');
+    const link = '<a href="https://a-6.1fichier.com/p1234567890" class="ok">Click here to download the file</a>';
+    const visit = async (password: string, pages: string[]) => {
+      const sent: unknown[] = [];
+      const paused: number[] = [];
+      const web = {
+        password,
+        page: async (url: string, { form }: { form?: unknown }) => (sent.push(form), { status: 200, url, text: pages.shift()! }),
+        pause: async (seconds: number) => void paused.push(seconds),
+      };
+      const result = await onefichier.link!(new URL('https://1fichier.com/?abc123'), web as unknown as Web).catch((error: Error) => error);
+      return { result, sent, paused };
+    };
+    const direct = expect.objectContaining({ url: 'https://a-6.1fichier.com/p1234567890' });
+    expect(await visit('', [form(''), link])).toEqual({ result: direct, sent: [undefined, {}], paused: [60] });
+    expect(await visit('sesame', [asks, link])).toEqual({ result: direct, sent: [undefined, { pass: 'sesame' }], paused: [] });
+    expect((await visit('sesame', [asks, asks, link])).paused).toEqual([60]);
+    expect((await visit('', [asks])).result).toMatchObject({ message: 'Needs its password' });
+    expect((await visit('nope', [asks, `Incorrect password.${asks}`])).result).toMatchObject({ message: 'Wrong password' });
   });
 
   it('gets past Cloudflare with FlareSolverr, through the same route', async () => {

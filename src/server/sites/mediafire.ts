@@ -1,4 +1,4 @@
-import { decodeHtml, type FoundFile, isOn, NeedsBrowser, type Site, SiteError, SiteWait, textOf } from './site.js';
+import { decodeHtml, type FoundFile, isOn, NeedsBrowser, NeedsPassword, type Site, SiteError, SiteWait, textOf } from './site.js';
 import type { Web } from './web.js';
 
 const API = 'https://www.mediafire.com/api/1.5';
@@ -32,7 +32,7 @@ function parse(url: URL): { key: string; folder: boolean } | null {
 }
 
 const pageUrl = (key: string) => `https://www.mediafire.com/file/${key}/file`;
-const found = (file: ApiFile): FoundFile => ({ url: pageUrl(file.quickkey), name: file.filename, size: Number(file.size) || 0 });
+const found = (file: ApiFile): FoundFile => ({ url: pageUrl(file.quickkey), name: file.filename, size: Number(file.size) || 0, locked: file.password_protected === 'yes' });
 
 async function call(web: Web, path: string, query: Record<string, string>): Promise<Answer['response']> {
   const { response } = await web.json<Answer>(`${API}/${path}?${new URLSearchParams({ ...query, response_format: 'json' })}`);
@@ -64,11 +64,18 @@ export const mediafire: Site = {
     const { key, folder: isFolder } = parse(url)!;
     if (isFolder) return folder(key, web);
     const { file_info: file } = await call(web, 'file/get_info.php', { quick_key: key });
-    if (file?.password_protected === 'yes') throw new SiteError('This file has a password, which does not work here yet');
     return [found(file!)];
   },
   async link(url, web) {
-    const { status, text, url: at } = await web.page(pageUrl(parse(url)!.key));
+    const address = pageUrl(parse(url)!.key);
+    const asks = (html: string) => /\bname="downloadp"/.test(html);
+    let page = await web.page(address);
+    if (asks(page.text)) {
+      if (!web.password) throw new NeedsPassword('');
+      page = await web.page(page.url, { form: { downloadp: web.password }, headers: { referer: page.url } });
+      if (asks(page.text)) throw new NeedsPassword(web.password);
+    }
+    const { status, text, url: at } = page;
     const scrambled = /data-scrambled-url="([^"]+)"/.exec(text)?.[1];
     const button = /<a\b[^>]*\bid="downloadButton"[^>]*>/.exec(text)?.[0];
     const href = scrambled ? Buffer.from(scrambled, 'base64').toString() : decodeHtml(/\bhref="([^"]+)"/.exec(button ?? '')?.[1] ?? '');

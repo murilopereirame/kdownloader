@@ -6,12 +6,18 @@ export interface FoundFile {
   name: string;
   /** Bytes, or 0 when the site didn't say. */
   size: number;
+  /** Whether the link asks for a password. */
+  locked?: boolean;
+  /** Set when the site only tells the name once the download starts. `name` is made up then. */
+  unnamed?: boolean;
 }
 
 /** Where the file itself is. These links expire, so they are looked up again when they stop working. */
 export interface DirectLink {
   url: string;
   headers: Record<string, string>;
+  /** Name and size as the server gives them, for a file that had no name yet. */
+  file?: { name: string; size: number };
 }
 
 /** A site that hands out files through its own pages. */
@@ -32,6 +38,13 @@ export interface Site {
 
 /** The site won't give this file. The message is meant for the person. */
 export class SiteError extends Error {}
+
+/** The link has a password, and there was none or the wrong one. */
+export class NeedsPassword extends Error {
+  constructor(password: string) {
+    super(password ? 'Wrong password' : 'Needs its password');
+  }
+}
 
 /** The site wants a pause before the next try. */
 export class SiteWait extends Error {

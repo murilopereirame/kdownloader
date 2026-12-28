@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { getQuickJS } from 'quickjs-emscripten';
-import { type DirectLink, type FoundFile, isOn, type Site, SiteError, SiteWait } from './site.js';
+import { type DirectLink, type FoundFile, isOn, NeedsPassword, type Site, SiteError, SiteWait } from './site.js';
 import { USER_AGENT, type Web } from './web.js';
 
 const API = 'https://api.gofile.io';
@@ -83,9 +84,10 @@ async function load(web: Web, id: string, again = true): Promise<Content> {
     return page.text;
   });
   const token = await guestToken(web);
+  const password = web.password && createHash('sha256').update(web.password).digest('hex');
   let folder: Content | null = null;
   for (let page = 1; page <= 50; page++) {
-    const query = new URLSearchParams({ page: String(page), pageSize: '1000', sortField: 'name', sortDirection: '1' });
+    const query = new URLSearchParams({ page: String(page), pageSize: '1000', sortField: 'name', sortDirection: '1', ...(password ? { password } : {}) });
     const answer = await web.json<Answer<Content>>(`${API}/contents/${encodeURIComponent(id)}?${query}`, {
       headers: { authorization: `Bearer ${token}`, 'x-website-token': await sign(script, token), 'x-bl': LANGUAGE },
     });
@@ -99,7 +101,8 @@ async function load(web: Web, id: string, again = true): Promise<Content> {
     }
     const { data } = answer;
     if (data.canAccess === false) {
-      throw new SiteError(data.password ? 'This link has a password, which does not work here yet' : 'This link is not open to everyone');
+      if (data.password) throw new NeedsPassword(web.password);
+      throw new SiteError('This link is not open to everyone');
     }
     if (folder) Object.assign(folder.children!, data.children);
     else folder = { ...data, children: { ...data.children } };
@@ -121,7 +124,7 @@ export const gofile: Site = {
       const folder = await load(web, id);
       for (const file of filesIn(folder)) {
         if (wanted && file.id !== wanted) continue;
-        files.push({ url: `https://gofile.io/d/${encodeURIComponent(id)}#${file.id}`, name: file.name, size: file.size ?? 0 });
+        files.push({ url: `https://gofile.io/d/${encodeURIComponent(id)}#${file.id}`, name: file.name, size: file.size ?? 0, locked: !!folder.password });
       }
       for (const item of Object.values(folder.children ?? {})) {
         if (item.type === 'folder' && !wanted && seen.size < MAX_FOLDERS) seen.add(item.id);

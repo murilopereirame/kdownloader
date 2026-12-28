@@ -30,18 +30,18 @@ export class Sites {
     return !!this.for(url);
   }
 
-  find(url: string, routeId: number, signal: AbortSignal): Promise<FoundFile[]> {
-    return this.for(url)!.find(new URL(url), this.#web(routeId, signal));
+  find(url: string, routeId: number, signal: AbortSignal, password = ''): Promise<FoundFile[]> {
+    return this.for(url)!.find(new URL(url), this.#web(routeId, signal, password));
   }
 
   /** Null when the site has no way around the browser. */
-  async link(url: string, routeId: number, signal: AbortSignal): Promise<DirectLink | null> {
-    return (await this.for(url)!.link?.(new URL(url), this.#web(routeId, signal))) ?? null;
+  async link(url: string, routeId: number, signal: AbortSignal, password = ''): Promise<DirectLink | null> {
+    return (await this.for(url)!.link?.(new URL(url), this.#web(routeId, signal, password))) ?? null;
   }
 
-  #web(routeId: number, signal: AbortSignal): Web {
+  #web(routeId: number, signal: AbortSignal, password: string): Web {
     let kept = this.#kept.get(routeId);
     if (!kept) this.#kept.set(routeId, (kept = new Map()));
-    return new Web(this.network, routeId, this.flaresolverr, signal, kept);
+    return new Web(this.network, routeId, this.flaresolverr, signal, kept, password);
   }
 }
