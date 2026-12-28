@@ -2,10 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { rm, rmdir, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { DownloadsView, FileStatus, FileView, PackageView, PageInput, Settings, UnpackStatus } from '../shared/types.js';
-import type { Aria2, Transfer } from './aria2.js';
+import { type Aria2, Aria2Stuck, type Transfer } from './aria2.js';
 import type { User } from './auth.js';
 import type { Browser, BrowserPage } from './browser.js';
 import { type Db, transaction } from './db.js';
+import { Flusher } from './flusher.js';
 import { UserError } from './errors.js';
 import { archiveOf, belongsTo, groupParts, missingParts, partOf } from '../shared/parts.js';
 import { fileNameFrom, safeFolder, safeName } from './names.js';
@@ -39,6 +40,8 @@ const PAGE_IDLE_MS = 45_000;
 const MAX_PAGES = 3;
 /** How long a link that somebody solved a captcha for counts as new. */
 const FRESH_MS = 120_000;
+/** How long a site gets fewer connections after it broke off a download with several. */
+const CAREFUL_MS = 10 * 60_000;
 /** How often a link from a captcha may fail before somebody has to solve a new one. */
 const MAX_DOUBTS = 3;
 
@@ -75,6 +78,8 @@ interface Looking {
 
 interface Live {
   gid: string;
+  path: string;
+  done: number;
   speed: number;
   connections: number;
   stalled: number;
@@ -113,9 +118,15 @@ export class Downloads {
   #fresh = new Map<number, number>();
   /** How often the link of a file failed since the last progress. */
   #doubts = new Map<number, number>();
-  /** Routes and sites where a download with several connections broke off. They get one from then on. */
-  #careful = new Set<string>();
+  /** Routes and sites where a download with several connections broke off. They get fewer for some time. */
+  #careful = new Map<string, { connections: number; until: number }>();
   #timer: NodeJS.Timeout | null = null;
+  #flusher = new Flusher(
+    () =>
+      new Map(
+        [...this.#live].map(([id, { gid, path, done }]) => [id, { path, done, limit: (speed: number) => this.aria2.limit(gid, speed) }]),
+      ),
+  );
   #ticking: Promise<void> | null = null;
   #lastRouteRetry = 0;
 
@@ -131,7 +142,10 @@ export class Downloads {
 
   start(): void {
     this.requeueActive();
-    this.#timer = setInterval(() => void this.tick(), 1000);
+    this.#timer = setInterval(() => {
+      void this.tick();
+      void this.#flusher.run();
+    }, 1000);
   }
 
   async stop(): Promise<void> {
@@ -456,7 +470,8 @@ export class Downloads {
 
   tick(): Promise<void> {
     this.#ticking ??= this.#tick()
-      .catch((error) => console.error(error))
+      // aria2 says it in the log once, and the next tick asks again.
+      .catch((error) => void (error instanceof Aria2Stuck || console.error(error)))
       .finally(() => (this.#ticking = null));
     return this.#ticking;
   }
@@ -473,7 +488,13 @@ export class Downloads {
 
   async #update(): Promise<void> {
     const watched = [...this.#live.entries()];
-    const transfers = await this.aria2.status(watched.map(([, live]) => live.gid));
+    let transfers: Map<string, Transfer | null>;
+    try {
+      transfers = await this.aria2.status(watched.map(([, live]) => live.gid));
+    } catch (error) {
+      for (const [, live] of watched) live.speed = 0;
+      throw error;
+    }
     const save = this.db.prepare('UPDATE files SET total = ?, done = ? WHERE id = ?');
     await Promise.all(
       watched.map(async ([id, live]) => {
@@ -486,6 +507,7 @@ export class Downloads {
           return;
         }
         live.speed = transfer.speed;
+        live.done = transfer.done;
         live.connections = transfer.connections;
         if (transfer.total) save.run(transfer.total, transfer.done, id);
         if (transfer.status === 'complete') {
@@ -518,7 +540,10 @@ export class Downloads {
       const reason = `${transfer.errorMessage || 'no reason given'} (aria2 error ${transfer.errorCode})`;
       console.error(`${row.name} broke off at ${transfer.done} of ${transfer.total} bytes with up to ${live.split} connections: ${reason}`);
       const tooMany = live.split > 1;
-      if (tooMany) this.#careful.add(this.#place(row));
+      // When aria2 was stuck, the site didn't break it off.
+      if (tooMany && !this.aria2.wasStuck) {
+        this.#careful.set(this.#place(row), { connections: Math.floor(live.split / 2), until: Date.now() + CAREFUL_MS });
+      }
       // The link may still work. It's checked before the next start, and only replaced when it doesn't.
       if (transfer.done > live.from) this.#doubts.delete(id);
       if (tooMany || transfer.done > live.from) return this.#setStatus(id, 'queued');
@@ -586,6 +611,12 @@ export class Downloads {
     });
   }
 
+  /** The most connections to use for a site that broke off a download before. */
+  #mostFor(row: FileRow): number {
+    const careful = this.#careful.get(this.#place(row));
+    return careful && careful.until > Date.now() ? careful.connections : 16;
+  }
+
   #place(row: FileRow): string {
     return `${row.route_id} ${new URL(row.url).hostname}`;
   }
@@ -609,10 +640,10 @@ export class Downloads {
       }
       const proxy = await this.network.proxyFor(row.route_id);
       mkdirSync(row.dir, { recursive: true });
-      const split = site && this.#careful.has(this.#place(row)) ? 1 : Math.min(connections, site?.connections ?? 16);
+      const split = Math.min(connections, site?.connections ?? 16, site ? this.#mostFor(row) : 16);
       const gid = await this.aria2.add(link, row.dir, row.name, split, proxy);
       if (this.#status(row.id) !== (site ? 'preparing' : 'queued')) return void (await this.aria2.remove(gid));
-      this.#live.set(row.id, { gid, speed: 0, connections: 0, stalled: 0, split, from: site ? row.done : null });
+      this.#live.set(row.id, { gid, path: path.join(row.dir, row.name), done: row.done, speed: 0, connections: 0, stalled: 0, split, from: site ? row.done : null });
       this.#setStatus(row.id, 'active');
     } catch (error) {
       // Paused or removed meanwhile.

@@ -31,18 +31,33 @@ export async function freePort(): Promise<number> {
   });
 }
 
+/** aria2 answers within milliseconds, unless it waits for the disk. */
+const STATUS_MS = 10_000;
+/** Orders wait much longer. aria2 would still carry out one that was given up on. */
+const ORDER_MS = 280_000;
+
+/** aria2 does nothing at the moment, not even answer. */
+export class Aria2Stuck extends Error {}
+
 /** Runs aria2 and talks to it. It keeps no state of its own: the database is the source of truth. */
 export class Aria2 {
   #process: ChildProcess | null = null;
   #url = '';
   #secret = '';
   #stopping = false;
+  #stuckSince: number | null = null;
+  #stuckUntil = 0;
 
   constructor(
     private dataDir: string,
     /** Called after aria2 died and came back. Every transfer it had is gone. */
     private onRestart: () => void = () => {},
   ) {}
+
+  /** Whether aria2 was stuck in the last minutes. Its connections often break because of that. */
+  get wasStuck(): boolean {
+    return this.#stuckSince !== null || Date.now() - this.#stuckUntil < 120_000;
+  }
 
   async start(): Promise<void> {
     const port = await freePort();
@@ -60,7 +75,9 @@ export class Aria2 {
         `stop-with-process=${process.pid}`,
         'max-concurrent-downloads=1000',
         'file-allocation=none',
-        'auto-save-interval=5',
+        // aria2 stands still while it writes the file to the disk each time, so not more often than needed. The Flusher
+        // keeps that short. After a crash, at most this much is downloaded again.
+        'auto-save-interval=60',
         'max-download-result=1000',
         'no-netrc=true',
         'quiet=true',
@@ -82,7 +99,7 @@ export class Aria2 {
     for (let i = 0; i < 100; i++) {
       if (failure) throw new Error(`aria2 didn't start: ${(failure as Error).message}`);
       try {
-        await this.#call('aria2.getVersion', []);
+        await this.#call('aria2.getVersion', [], STATUS_MS);
         child.once('exit', () => void this.#restart());
         return;
       } catch {
@@ -115,7 +132,7 @@ export class Aria2 {
     const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
     const timer = setTimeout(() => child.kill('SIGKILL'), 8000);
     // Lets aria2 write down which pieces it has, so downloads can go on later.
-    await this.#call('aria2.shutdown', []).catch(() => child.kill());
+    await this.#call('aria2.shutdown', [], STATUS_MS).catch(() => child.kill());
     await exited;
     clearTimeout(timer);
   }
@@ -150,14 +167,36 @@ export class Aria2 {
     ])) as string;
   }
 
+  /** Asks for the state of transfers. Throws Aria2Stuck when there is no answer. */
   async status(gids: string[]): Promise<Map<string, Transfer | null>> {
+    const asked = Date.now();
+    try {
+      const result = await this.#status(gids);
+      if (gids.length && this.#stuckSince !== null) {
+        console.error(`aria2 answers again after ${Math.round((Date.now() - this.#stuckSince) / 1000)} seconds`);
+        this.#stuckSince = null;
+        this.#stuckUntil = Date.now();
+      }
+      if (Date.now() - asked > 3000) this.#stuckUntil = Date.now();
+      return result;
+    } catch (error) {
+      if ((error as Error).name !== 'TimeoutError') throw error;
+      if (this.#stuckSince === null) {
+        this.#stuckSince = asked;
+        console.error('aria2 does not answer. Most often it waits for the disk with the downloads, which is too slow or has a problem.');
+      }
+      throw new Aria2Stuck('aria2 does not answer');
+    }
+  }
+
+  async #status(gids: string[]): Promise<Map<string, Transfer | null>> {
     const result = new Map<string, Transfer | null>();
     if (!gids.length) return result;
     const calls = gids.map((gid) => ({
       methodName: 'aria2.tellStatus',
       params: [`token:${this.#secret}`, gid, KEYS],
     }));
-    const replies = (await this.#rpc('system.multicall', [calls])) as ([Record<string, string>] | { code: number })[];
+    const replies = (await this.#rpc('system.multicall', [calls], STATUS_MS)) as ([Record<string, string>] | { code: number })[];
     replies.forEach((reply, i) => {
       if (!Array.isArray(reply)) return void result.set(gids[i]!, null);
       const raw = reply[0];
@@ -190,19 +229,24 @@ export class Aria2 {
     return done;
   }
 
+  /** The most bytes per second for a transfer. 0 is no limit. */
+  async limit(gid: string, speed: number): Promise<void> {
+    await this.#call('aria2.changeOption', [gid, { 'max-download-limit': String(speed) }]);
+  }
+
   async forget(gid: string): Promise<void> {
     await this.#call('aria2.removeDownloadResult', [gid]).catch(() => {});
   }
 
-  #call(method: string, params: unknown[]): Promise<unknown> {
-    return this.#rpc(method, [`token:${this.#secret}`, ...params]);
+  #call(method: string, params: unknown[], timeout = ORDER_MS): Promise<unknown> {
+    return this.#rpc(method, [`token:${this.#secret}`, ...params], timeout);
   }
 
-  async #rpc(method: string, params: unknown[]): Promise<unknown> {
+  async #rpc(method: string, params: unknown[], timeout: number): Promise<unknown> {
     const response = await fetch(this.#url, {
       method: 'POST',
       body: JSON.stringify({ jsonrpc: '2.0', id: '1', method, params }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeout),
     });
     const reply = (await response.json()) as { result?: unknown; error?: { message: string } };
     if (reply.error) throw new Error(reply.error.message);
