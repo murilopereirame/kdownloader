@@ -75,8 +75,8 @@ export class Aria2 {
         `stop-with-process=${process.pid}`,
         'max-concurrent-downloads=1000',
         'file-allocation=none',
-        // aria2 stands still while it writes the file to the disk each time. On a slow disk that takes long enough to
-        // lose connections, so not more often than needed. After a crash, at most this much is downloaded again.
+        // aria2 stands still while it writes the file to the disk each time, so not more often than needed. The Flusher
+        // keeps that short. After a crash, at most this much is downloaded again.
         'auto-save-interval=60',
         'max-download-result=1000',
         'no-netrc=true',
@@ -227,6 +227,11 @@ export class Aria2 {
     }
     await this.forget(gid);
     return done;
+  }
+
+  /** The most bytes per second for a transfer. 0 is no limit. */
+  async limit(gid: string, speed: number): Promise<void> {
+    await this.#call('aria2.changeOption', [gid, { 'max-download-limit': String(speed) }]);
   }
 
   async forget(gid: string): Promise<void> {

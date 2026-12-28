@@ -6,6 +6,7 @@ import { type Aria2, Aria2Stuck, type Transfer } from './aria2.js';
 import type { User } from './auth.js';
 import type { Browser, BrowserPage } from './browser.js';
 import { type Db, transaction } from './db.js';
+import { Flusher } from './flusher.js';
 import { UserError } from './errors.js';
 import { archiveOf, belongsTo, groupParts, missingParts, partOf } from '../shared/parts.js';
 import { fileNameFrom, safeFolder, safeName } from './names.js';
@@ -77,6 +78,8 @@ interface Looking {
 
 interface Live {
   gid: string;
+  path: string;
+  done: number;
   speed: number;
   connections: number;
   stalled: number;
@@ -118,6 +121,12 @@ export class Downloads {
   /** Routes and sites where a download with several connections broke off. They get fewer for some time. */
   #careful = new Map<string, { connections: number; until: number }>();
   #timer: NodeJS.Timeout | null = null;
+  #flusher = new Flusher(
+    () =>
+      new Map(
+        [...this.#live].map(([id, { gid, path, done }]) => [id, { path, done, limit: (speed: number) => this.aria2.limit(gid, speed) }]),
+      ),
+  );
   #ticking: Promise<void> | null = null;
   #lastRouteRetry = 0;
 
@@ -133,7 +142,10 @@ export class Downloads {
 
   start(): void {
     this.requeueActive();
-    this.#timer = setInterval(() => void this.tick(), 1000);
+    this.#timer = setInterval(() => {
+      void this.tick();
+      void this.#flusher.run();
+    }, 1000);
   }
 
   async stop(): Promise<void> {
@@ -495,6 +507,7 @@ export class Downloads {
           return;
         }
         live.speed = transfer.speed;
+        live.done = transfer.done;
         live.connections = transfer.connections;
         if (transfer.total) save.run(transfer.total, transfer.done, id);
         if (transfer.status === 'complete') {
@@ -630,7 +643,7 @@ export class Downloads {
       const split = Math.min(connections, site?.connections ?? 16, site ? this.#mostFor(row) : 16);
       const gid = await this.aria2.add(link, row.dir, row.name, split, proxy);
       if (this.#status(row.id) !== (site ? 'preparing' : 'queued')) return void (await this.aria2.remove(gid));
-      this.#live.set(row.id, { gid, speed: 0, connections: 0, stalled: 0, split, from: site ? row.done : null });
+      this.#live.set(row.id, { gid, path: path.join(row.dir, row.name), done: row.done, speed: 0, connections: 0, stalled: 0, split, from: site ? row.done : null });
       this.#setStatus(row.id, 'active');
     } catch (error) {
       // Paused or removed meanwhile.
