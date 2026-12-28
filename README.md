@@ -10,9 +10,12 @@ A download manager you run on your own computer and use from your browser. Paste
 - HTTP proxies, SOCKS5 proxies and WireGuard VPNs, chosen for each site or each download. If one drops, its downloads pause. They never switch to your normal connection.
 - Accounts, each with their own list and folder.
 
+- Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes and AkiraBox. Folders work for the first three.
+- Pages behind a Cloudflare check are opened with [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr). When a site asks for a captcha, you solve it inside the app, in a browser that uses the same route as the download.
+
 **Not there yet**
 
-- File sites that hand out files through their own pages, such as MediaFire or Gofile, including captchas and FlareSolverr. For now, use links that lead straight to a file.
+- Links with a password, and paid accounts for these sites.
 
 ## Start
 
@@ -46,6 +49,14 @@ For a second location, copy the `vpn` service under a new name with its own Wire
 
 Add it in the app under **Settings, Routes**. A user name and password are optional. They are stored unencrypted in the `data` folder, like your archive passwords, so keep that folder private.
 
+## Captchas
+
+VikingFile, DataNodes and AkiraBox ask for a captcha for every file. The download then says **Solve a captcha**. Press its check mark, tick the box on the page that opens, and the download starts by itself. A pause doesn't need a new captcha unless the link has run out.
+
+1fichier refuses servers, proxies and VPNs, and gives one file at a time.
+
+Docker doesn't let Chromium use its own sandbox, so the container is what separates these pages from the rest of your computer.
+
 ## Settings in docker-compose
 
 | Variable | Meaning | Default |
@@ -53,13 +64,14 @@ Add it in the app under **Settings, Routes**. A user name and password are optio
 | `PUID`, `PGID` | User and group that own the files on Linux | `1000` |
 | `VPN_1`, `VPN_2`, … | HTTP proxy address of a VPN container | none |
 | `VPN_1_NAME`, … | Name for that VPN | its country |
+| `FLARESOLVERR_URL` | Address of FlareSolverr. Without it, Cloudflare pages go straight to the captcha browser | none |
 | `IP_CHECK_URL` | Service asked, through each route, which address websites see. Has to return JSON with `ip`, and can add `city` and `country` | `https://ipinfo.io/json` |
 
 The address check runs when the app starts, when you add a proxy, and when you ask for it in the settings.
 
 ## Development
 
-You need Node.js 22.19 or newer, aria2, and 7-Zip with RAR support (`7zip` and `7zip-rar` on Debian and Ubuntu).
+You need Node.js 22.19 or newer, aria2, and 7-Zip with RAR support (`7zip` and `7zip-rar` on Debian and Ubuntu). The captcha browser also needs Chromium, `xvfb` and `xdotool`.
 
 ```sh
 npm install
@@ -68,4 +80,4 @@ npm run dev:web      # in another, then open http://localhost:5173
 npm test
 ```
 
-The server is in `src/server`, the web page in `src/web`. The tests run real downloads against small local sites and proxies.
+The server is in `src/server`, the web page in `src/web`. The tests run real downloads against small local sites and proxies. Set `BROWSER_PATH` to your Chrome or Chromium to include the tests of the captcha browser. Each file site has its own file in `src/server/sites`.

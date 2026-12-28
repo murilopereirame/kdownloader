@@ -16,6 +16,7 @@ const PATHS = {
   check: 'M4 10.5l4 4 8-9',
   close: 'M5 5l10 10M15 5L5 15',
   unpack: 'M3 4h14v4H3zM4.5 8v8h11V8M10 10v4M8 12.5l2 2 2-2',
+  captcha: 'M4 3h12v14H4zM7 10l2.2 2.4L13 8',
   signout: 'M8 4H4v12h4M8 10h8M13 7l3 3-3 3',
   signin: 'M4 10h12M11 5l5 5-5 5',
 } as const;

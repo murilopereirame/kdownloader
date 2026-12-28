@@ -2,13 +2,15 @@ import { existsSync } from 'node:fs';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import type { Role, SessionView, Settings } from '../shared/types.js';
+import type { PageInput, Role, SessionView, Settings } from '../shared/types.js';
 import { type Auth, SESSION_DAYS, type User } from './auth.js';
 import type { Downloads, NewFile, UnpackChoice } from './downloads.js';
 import { UserError } from './errors.js';
 import { extractLinks } from './names.js';
 import type { Network, NewRoute } from './network.js';
+import { PAGE_KEYS } from './browser.js';
 import { checkLinks } from './probe.js';
+import type { Sites } from './sites/index.js';
 import type { Unpacker } from './unpack.js';
 
 const COOKIE = 'kd_session';
@@ -34,12 +36,13 @@ declare module 'fastify' {
 export interface Services {
   auth: Auth;
   network: Network;
+  sites: Sites;
   downloads: Downloads;
   unpacker: Unpacker;
   webDir: string | null;
 }
 
-export async function buildApp({ auth, network, downloads, unpacker, webDir }: Services): Promise<FastifyInstance> {
+export async function buildApp({ auth, network, sites, downloads, unpacker, webDir }: Services): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: 1024 * 1024, ajv: { customOptions: { removeAdditional: false } } });
   await app.register(cookie);
   app.decorateRequest('user', null as unknown as User);
@@ -129,7 +132,7 @@ export async function buildApp({ auth, network, downloads, unpacker, webDir }: S
         const links = extractLinks(request.body.text);
         if (!links.length) throw new UserError('No links found. They start with http:// or https://.');
         if (links.length > MAX_LINKS) throw new UserError(`Add at most ${MAX_LINKS} links at a time.`);
-        return checkLinks(network, links, routeId);
+        return checkLinks(network, sites, links, routeId);
       },
     );
     api.post<{ Body: UnpackChoice & { folder: string; items: (NewFile & { routeId: number })[] } }>(
@@ -173,7 +176,7 @@ export async function buildApp({ auth, network, downloads, unpacker, webDir }: S
         const links = extractLinks(request.body.text);
         if (!links.length) throw new UserError('No links found. They start with http:// or https://.');
         if (links.length > MAX_LINKS) throw new UserError(`Add at most ${MAX_LINKS} links at a time.`);
-        const checked = await checkLinks(network, links, routeId);
+        const checked = await checkLinks(network, sites, links, routeId);
         const bad = checked.find((link) => link.error);
         if (bad) throw new UserError(`${bad.name}: ${bad.error}`);
         downloads.addParts(request.user, request.params.id, checked);
@@ -221,6 +224,70 @@ export async function buildApp({ auth, network, downloads, unpacker, webDir }: S
         return { ok: true };
       },
     );
+
+    // The captcha browser: open a page, look at it, act on it.
+    api.post<{ Params: { id: number }; Body: { width: number; height: number } }>(
+      '/api/files/:id/page',
+      {
+        schema: {
+          params,
+          body: object({
+            width: { type: 'integer', minimum: 320, maximum: 1600 },
+            height: { type: 'integer', minimum: 320, maximum: 1200 },
+          }),
+        },
+      },
+      async (request) => {
+        await downloads.openPage(request.user, request.params.id, request.body.width, request.body.height);
+        return { ok: true };
+      },
+    );
+    api.get<{ Params: { id: number }; Querystring: { after: number } }>(
+      '/api/files/:id/page',
+      { schema: { params, querystring: object({ after: { type: 'integer', minimum: 0 } }) } },
+      async (request, reply) => {
+        const { after } = request.query;
+        const picture = await downloads.picture(request.user, request.params.id, after);
+        reply.header('cache-control', 'no-store');
+        if (!picture) return reply.code(410).send({ error: 'The page is closed.' });
+        if (!picture.image || picture.count === after) return reply.code(204).send();
+        return reply.header('x-picture', picture.count).type('image/jpeg').send(picture.image);
+      },
+    );
+    const position = { type: 'number', minimum: 0, maximum: 4000 };
+    api.post<{ Params: { id: number }; Body: { events: PageInput[] } }>(
+      '/api/files/:id/page/input',
+      {
+        schema: {
+          params,
+          body: object({
+            events: {
+              type: 'array',
+              maxItems: 200,
+              items: {
+                oneOf: [
+                  object({ type: { enum: ['move', 'down', 'up', 'wheelUp', 'wheelDown'] }, x: position, y: position }),
+                  object({ type: { const: 'text' }, text: text(1000) }),
+                  object({ type: { const: 'key' }, key: { enum: PAGE_KEYS } }),
+                ],
+              },
+            },
+          }),
+        },
+      },
+      async (request) => {
+        await downloads.input(request.user, request.params.id, request.body.events);
+        return { ok: true };
+      },
+    );
+    api.post<{ Params: { id: number } }>('/api/files/:id/page/reload', { schema: { params } }, async (request) => {
+      await downloads.reloadPage(request.user, request.params.id);
+      return { ok: true };
+    });
+    api.delete<{ Params: { id: number } }>('/api/files/:id/page', { schema: { params } }, async (request) => {
+      await downloads.closePage(request.user, request.params.id);
+      return { ok: true };
+    });
 
     // Everyone picks from the routes, but only an admin sees where they lead.
     api.get('/api/routes', async (request) => {

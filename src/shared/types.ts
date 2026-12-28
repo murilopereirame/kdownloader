@@ -1,4 +1,16 @@
-export type FileStatus = 'queued' | 'active' | 'paused' | 'waiting_route' | 'failed' | 'done';
+export type FileStatus =
+  | 'queued'
+  /** Getting the direct link from the site's page. */
+  | 'preparing'
+  | 'active'
+  | 'paused'
+  | 'waiting_route'
+  /** The site wants a break. `retryAt` says when it goes on. */
+  | 'waiting_site'
+  /** Somebody has to solve a captcha. */
+  | 'captcha'
+  | 'failed'
+  | 'done';
 export type RouteType = 'direct' | 'http' | 'socks5' | 'vpn';
 export type Role = 'admin' | 'user';
 
@@ -19,6 +31,8 @@ export interface FileView {
   url: string;
   status: FileStatus;
   error: string | null;
+  /** When a file that waits for its site goes on, in ms. */
+  retryAt: number | null;
   total: number;
   done: number;
   speed: number;
@@ -94,3 +108,9 @@ export interface SessionView {
   setup: boolean;
   user: { id: number; username: string; role: Role } | null;
 }
+
+/** What a person does on a page in the captcha browser. Positions are in pixels of the picture. */
+export type PageInput =
+  | { type: 'move' | 'down' | 'up' | 'wheelUp' | 'wheelDown'; x: number; y: number }
+  | { type: 'text'; text: string }
+  | { type: 'key'; key: string };

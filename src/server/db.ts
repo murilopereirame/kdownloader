@@ -75,6 +75,9 @@ const MIGRATIONS = [
      password TEXT NOT NULL,
      UNIQUE (user_id, password)
    );`,
+  // Where a page led last time, and when to ask a site again that wanted a break.
+  `ALTER TABLE files ADD COLUMN link TEXT;
+   ALTER TABLE files ADD COLUMN retry_at INTEGER;`,
 ];
 
 function migrate(db: Db): void {

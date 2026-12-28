@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DownloadsView, FileView, PackageView } from '../shared/types.js';
 import { api, useAction, useLoad } from './api.js';
-import { bytes, duration } from './format.js';
+import { Captcha } from './Captcha.js';
+import { bytes, clock, duration } from './format.js';
 import { Dialog, Icon, IconButton, Problem } from './ui.js';
 
 type Group = 'Active' | 'Waiting' | 'Done';
@@ -42,8 +43,17 @@ function summarize({ files, route, folder, missing, unpack }: PackageView): Summ
     const detail = speed && known ? `About ${duration(left / speed)} left` : `${count('active')} running`;
     return { ...base, running: true, group: 'Active', status: speed ? `${bytes(speed)}/s` : 'Connecting', detail };
   }
+  if (count('preparing')) return { ...base, running: true, group: 'Active', status: 'Getting the link', detail: 'Asking the site for the file' };
+  if (count('captcha')) {
+    const many = count('captcha') > 1 ? `${count('captcha')} files` : 'The site';
+    return { ...base, attention: true, group: 'Waiting', status: 'Solve a captcha', detail: `${many} ${count('captcha') > 1 ? 'wait' : 'waits'} for you` };
+  }
   if (count('waiting_route')) {
     return { ...base, attention: true, running: true, group: 'Waiting', status: `${route} is down`, detail: 'Goes on when it is back' };
+  }
+  const later = files.find((file) => file.status === 'waiting_site');
+  if (later) {
+    return { ...base, running: true, group: 'Waiting', status: later.error ?? 'The site wants a break', detail: `Tries again at ${clock(later.retryAt!)}` };
   }
   if (count('queued')) return { ...base, running: true, group: 'Waiting', status: 'Queued', detail: 'Waiting for a free place' };
   if (count('failed')) {
@@ -64,6 +74,12 @@ function fileStatus(file: FileView): string {
       return percent ? `Paused at ${percent}` : 'Paused';
     case 'waiting_route':
       return 'Waiting for the route';
+    case 'preparing':
+      return 'Getting the link';
+    case 'captcha':
+      return 'Needs a captcha';
+    case 'waiting_site':
+      return `${file.error}. Tries again at ${clock(file.retryAt!)}`;
     case 'failed':
       return file.error ?? 'Failed';
     default:
@@ -87,7 +103,7 @@ function Parts({ files }: { files: FileView[] }) {
   );
 }
 
-type Ask = 'remove' | 'parts' | 'unpack';
+type Ask = 'remove' | 'parts' | 'unpack' | 'captcha';
 
 function Row({ pack, onChange, onAsk }: { pack: PackageView; onChange: () => Promise<void>; onAsk: (what: Ask) => void }) {
   const [open, setOpen] = useState(false);
@@ -126,6 +142,9 @@ function Row({ pack, onChange, onAsk }: { pack: PackageView; onChange: () => Pro
           <p>{detail}</p>
         </div>
         <div className="actions">
+          {files.some((file) => file.status === 'captcha') && (
+            <IconButton icon="captcha" label={`Solve the captcha for ${pack.name}`} kind="primary" onClick={() => onAsk('captcha')} />
+          )}
           {canAdd && <IconButton icon="plus" label={`Add parts to ${pack.name}`} onClick={() => onAsk('parts')} />}
           {canUnpack && <IconButton icon="unpack" label={`Unpack ${pack.name}`} onClick={() => onAsk('unpack')} />}
           {!downloaded && (
@@ -263,6 +282,11 @@ export function Downloads() {
   const paused = packages.some((pack) => pack.files.some((file) => file.status === 'paused'));
   const speed = packages.reduce((total, pack) => total + sum(pack.files, 'speed'), 0);
   const shown = packages.filter((_, i) => tab === 'All' || groups[i]!.group === tab);
+  const captchas = (packages.find((pack) => pack.id === asking?.pack.id)?.files ?? []).filter((file) => file.status === 'captcha');
+  const solved = asking?.what === 'captcha' && !captchas.length;
+  useEffect(() => {
+    if (solved) setAsking(null);
+  }, [solved]);
   const all = (verb: 'pause' | 'resume') =>
     void action.run(async () => {
       await api('POST', `/downloads/${verb}`);
@@ -311,6 +335,9 @@ export function Downloads() {
             <span className="free">{bytes(data.freeBytes)} free</span>
           </p>
         </>
+      )}
+      {asking?.what === 'captcha' && captchas[0] && (
+        <Captcha key={captchas[0].id} file={captchas[0]} left={captchas.length} onClose={() => setAsking(null)} onDone={reload} />
       )}
       {asking?.what === 'remove' && <RemoveDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}
       {asking?.what === 'parts' && <PartsDialog pack={asking.pack} onClose={() => setAsking(null)} onDone={reload} />}

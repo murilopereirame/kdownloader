@@ -146,16 +146,15 @@ export class Unpacker {
     const current: Job = { id: row.id, progress: 0, child: null, cancelled: false, finished: Promise.resolve() };
     this.#current = current;
     current.finished = this.#unpack(row)
+      // Cleaned up before the result shows, so nothing half-done is left in the folder by then.
+      .finally(() => rm(this.#workDir(row), { recursive: true, force: true }).catch((error) => console.error(error)))
       .catch((error: Error) => {
         if (error instanceof Cancelled) return;
         if (error instanceof WrongPassword) return this.#set(row.id, 'password');
         if (!(error instanceof UnpackError)) console.error(error);
         this.#set(row.id, 'failed', error instanceof UnpackError ? error.message : 'Could not save the unpacked files');
       })
-      .finally(async () => {
-        await rm(this.#workDir(row), { recursive: true, force: true }).catch((error) => console.error(error));
-        this.#current = null;
-      });
+      .finally(() => (this.#current = null));
   }
 
   async #unpack(row: PackageRow): Promise<void> {

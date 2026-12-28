@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractLinks, safeFolder, safeName } from '../src/server/names.js';
-import { fileNameFrom } from '../src/server/probe.js';
+import { extractLinks, fileNameFrom, safeFolder, safeName } from '../src/server/names.js';
 import { archiveOf, belongsTo, groupParts, mayMissLast, missingParts } from '../src/shared/parts.js';
 
 const groups = (...names: string[]) =>

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts the Docker image with empty mounted folders and downloads a file and a locked RAR archive with it.
+# Starts the Docker image with empty mounted folders and downloads a file and a locked RAR archive with it. Also opens the captcha browser.
 set -eu
 dir=$(mktemp -d)
 cookies="$dir/cookies"
@@ -48,6 +48,14 @@ for _ in $(seq 30); do
 done
 test "$(cat "$dir/downloads/smoke/trip/notes [1].txt")" = 'unpacked fine'
 test "$(stat -c %u "$dir/downloads/smoke/trip/photo.jpg")" = "$(id -u)"
+
+# The captcha browser starts and passes a file on.
+docker exec -u "$(id -u):$(id -g)" kd-smoke-app node --input-type=module -e '
+  const { Browser } = await import("/app/dist/server/browser.js");
+  const options = { url: "http://kd-smoke-site/file.bin", buttons: [], proxy: null, width: 1024, height: 720, accept: async () => true };
+  const link = await new Browser("/usr/bin/chromium").fetch(options, AbortSignal.timeout(60000));
+  if (link?.url !== options.url) throw new Error("The captcha browser found no file");
+  process.exit();'
 
 docker stop -t 15 kd-smoke-app >/dev/null
 test "$(docker inspect -f '{{.State.ExitCode}}' kd-smoke-app)" = 0

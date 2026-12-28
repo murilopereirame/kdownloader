@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DownloadsView, FileView } from '../src/shared/types.js';
 import { startServer } from '../src/server/server.js';
-import type { VpnConfig } from '../src/server/config.js';
+import type { Config, VpnConfig } from '../src/server/config.js';
 
 export const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const listen = (server: net.Server) =>
@@ -175,7 +175,7 @@ export async function socksProxy(hosts: Record<string, number>, username: string
   };
 }
 
-export async function kdownloader(options: { vpns?: VpnConfig[]; ipCheckUrl?: string; dir?: string } = {}) {
+export async function kdownloader(options: Partial<Pick<Config, 'sites' | 'flaresolverrUrl' | 'browserPath'>> & { vpns?: VpnConfig[]; ipCheckUrl?: string; dir?: string } = {}) {
   const dir = options.dir ?? mkdtempSync(path.join(tmpdir(), 'kd-'));
   const server = await startServer({
     dataDir: path.join(dir, 'data'),
@@ -185,6 +185,9 @@ export async function kdownloader(options: { vpns?: VpnConfig[]; ipCheckUrl?: st
     host: '127.0.0.1',
     ipCheckUrl: options.ipCheckUrl ?? 'http://127.0.0.1:1/',
     vpns: options.vpns ?? [],
+    flaresolverrUrl: options.flaresolverrUrl ?? null,
+    browserPath: options.browserPath ?? '/nowhere/chromium',
+    sites: options.sites,
   });
   const base = `http://127.0.0.1:${(server.app.server.address() as AddressInfo).port}`;
   const client = () => {

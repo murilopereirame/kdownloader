@@ -11,12 +11,20 @@ services:
       # On Linux, the user who should own the files. Find yours with "id".
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
+      FLARESOLVERR_URL: http://flaresolverr:8191
       # Filled in when you use the VPN below. See .env.example.
       VPN_1: ${VPN_1:-}
       VPN_1_NAME: ${VPN_1_NAME:-}
     volumes:
       - ./data:/data
       - ${DOWNLOADS:-./downloads}:/downloads
+
+  # Opens pages that Cloudflare guards. Remove it and FLARESOLVERR_URL above if you don't want it.
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: warning
 
   # Optional. Starts only when COMPOSE_PROFILES=vpn is set in .env.
   vpn:

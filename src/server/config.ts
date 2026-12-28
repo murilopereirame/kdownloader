@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { Site } from './sites/site.js';
 
 export interface VpnConfig {
   key: string;
@@ -15,6 +16,12 @@ export interface Config {
   /** Returns JSON with "ip", and optionally "city" and "country". Called through each route. */
   ipCheckUrl: string;
   vpns: VpnConfig[];
+  /** Address of FlareSolverr, if there is one. */
+  flaresolverrUrl: string | null;
+  /** The Chromium program that opens pages with captchas. */
+  browserPath: string;
+  /** Other sites than the usual ones, for tests. */
+  sites?: Site[];
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -30,5 +37,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.HOST ?? '0.0.0.0',
     ipCheckUrl: env.IP_CHECK_URL ?? 'https://ipinfo.io/json',
     vpns,
+    flaresolverrUrl: env.FLARESOLVERR_URL || null,
+    browserPath: env.BROWSER_PATH || '/usr/bin/chromium',
   };
 }

@@ -2,23 +2,75 @@ import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { SocksClient } from 'socks';
 
-export interface SocksTarget {
+export interface ProxyTarget {
   host: string;
   port: number;
   username: string | null;
   password: string | null;
 }
 
+type Connect = (target: ProxyTarget, host: string, port: number) => Promise<Socket>;
+
+/** Host names are passed on unresolved, so the proxy looks them up and the normal connection never sees them. */
+export const viaSocks: Connect = async (target, host, port) => {
+  const { socket } = await SocksClient.createConnection({
+    command: 'connect',
+    timeout: 15_000,
+    destination: { host, port },
+    proxy: {
+      host: target.host,
+      port: target.port,
+      type: 5,
+      ...(target.username ? { userId: target.username, password: target.password ?? '' } : {}),
+    },
+  });
+  return socket;
+};
+
+export const viaHttp: Connect = (target, host, port) =>
+  new Promise((resolve, reject) => {
+    const address = `${host.includes(':') ? `[${host}]` : host}:${port}`;
+    const login = Buffer.from(`${target.username ?? ''}:${target.password ?? ''}`).toString('base64');
+    const request = http.request({
+      host: target.host,
+      port: target.port,
+      method: 'CONNECT',
+      path: address,
+      headers: { host: address, ...(target.username ? { 'proxy-authorization': `Basic ${login}` } : {}) },
+      agent: false,
+      timeout: 15_000,
+    });
+    const refuse = (status?: number) => reject(new Error(`The proxy answered ${status}`));
+    request.on('connect', (reply, socket, head) => {
+      if (reply.statusCode !== 200) {
+        socket.destroy();
+        return refuse(reply.statusCode);
+      }
+      if (head.length) socket.unshift(head);
+      socket.setTimeout(0);
+      resolve(socket as Socket);
+    });
+    request.on('response', (reply) => {
+      reply.destroy();
+      refuse(reply.statusCode);
+    });
+    request.on('timeout', () => request.destroy(new Error('The proxy gave no answer in time')));
+    request.on('error', reject);
+    request.end();
+  });
+
 /**
- * A small HTTP proxy on localhost that sends everything on to a SOCKS5 proxy.
- * aria2 only speaks HTTP to proxies. Host names are passed on unresolved, so the
- * SOCKS5 proxy looks them up and the normal connection never sees them.
+ * A small HTTP proxy on localhost, without a login, that sends everything on to another proxy.
+ * aria2 only speaks HTTP to proxies, and the browser can't log in to one by itself.
  */
-export class SocksBridge {
+export class ProxyBridge {
   #server: http.Server;
   #sockets = new Set<Socket>();
 
-  constructor(private target: SocksTarget) {
+  constructor(
+    private target: ProxyTarget,
+    private via: Connect,
+  ) {
     this.#server = http.createServer((req, res) => void this.#forward(req, res));
     this.#server.on('connect', (req, socket, head) => void this.#tunnel(req, socket as Socket, head));
     this.#server.on('connection', (socket) => this.#track(socket));
@@ -44,17 +96,7 @@ export class SocksBridge {
   }
 
   async #connect(host: string, port: number): Promise<Socket> {
-    const { socket } = await SocksClient.createConnection({
-      command: 'connect',
-      timeout: 15_000,
-      destination: { host, port },
-      proxy: {
-        host: this.target.host,
-        port: this.target.port,
-        type: 5,
-        ...(this.target.username ? { userId: this.target.username, password: this.target.password ?? '' } : {}),
-      },
-    });
+    const socket = await this.via(this.target, host, port);
     this.#track(socket);
     return socket;
   }

@@ -4,6 +4,8 @@ import { chmodSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import type { Proxy } from './network.js';
+import type { DirectLink } from './sites/site.js';
+import { USER_AGENT } from './sites/web.js';
 
 export interface Transfer {
   gid: string;
@@ -18,7 +20,7 @@ export interface Transfer {
 
 const KEYS = ['gid', 'status', 'totalLength', 'completedLength', 'downloadSpeed', 'connections', 'errorCode', 'errorMessage'];
 
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once('error', reject);
@@ -118,10 +120,10 @@ export class Aria2 {
     clearTimeout(timer);
   }
 
-  async add(url: string, dir: string, name: string, connections: number, proxy: Proxy): Promise<string> {
+  async add(link: DirectLink, dir: string, name: string, connections: number, proxy: Proxy): Promise<string> {
     const n = String(Math.min(16, Math.max(1, connections)));
     return (await this.#call('aria2.addUri', [
-      [url],
+      [link.url],
       {
         dir,
         out: name,
@@ -135,7 +137,9 @@ export class Aria2 {
         'retry-wait': '2',
         'connect-timeout': '15',
         timeout: '30',
-        'user-agent': 'KDownloader',
+        'user-agent': USER_AGENT,
+        // One of these can be another user-agent, which then wins.
+        header: Object.entries(link.headers).map(([name, value]) => `${name}: ${value}`),
         'follow-torrent': 'false',
         'follow-metalink': 'false',
         'all-proxy': proxy?.url ?? '',
