@@ -32,6 +32,8 @@ export interface Site {
   buttons: string[];
   /** The most connections the site allows for one file. */
   connections?: number;
+  /** Whether a direct link works only once, so it can't be checked first or used again. */
+  once?: boolean;
   /** Whether the site only gives out one file at a time. */
   oneAtATime?: boolean;
 }

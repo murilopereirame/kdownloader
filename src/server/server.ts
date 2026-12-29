@@ -8,6 +8,7 @@ import type { Config } from './config.js';
 import { openDb } from './db.js';
 import { Downloads } from './downloads.js';
 import { Network } from './network.js';
+import { Relay } from './relay.js';
 import { FlareSolverr } from './sites/flaresolverr.js';
 import { Sites } from './sites/index.js';
 import { Unpacker } from './unpack.js';
@@ -26,7 +27,8 @@ export async function startServer(config: Config): Promise<Server> {
   const unpacker = new Unpacker(db);
   const flaresolverr = config.flaresolverrUrl ? new FlareSolverr(config.flaresolverrUrl, network) : null;
   const sites = new Sites(network, flaresolverr, config.sites);
-  const downloads = new Downloads(db, aria2, network, unpacker, sites, new Browser(config.browserPath), config.downloadsDir);
+  const relay = new Relay(network);
+  const downloads = new Downloads(db, aria2, network, unpacker, sites, new Browser(config.browserPath), relay, config.downloadsDir);
   await aria2.start();
   downloads.start();
   await unpacker.start();
@@ -43,6 +45,7 @@ export async function startServer(config: Config): Promise<Server> {
       await downloads.stop();
       await webhooks.stop();
       await aria2.stop();
+      await relay.stop();
       await network.stop();
       db.close();
     },

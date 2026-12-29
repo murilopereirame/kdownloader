@@ -11,7 +11,8 @@ import { UserError } from './errors.js';
 import { archiveOf, belongsTo, groupParts, missingParts, partOf } from '../shared/parts.js';
 import { fileNameFrom, safeFolder, safeName } from './names.js';
 import { type Network, RouteUnavailable } from './network.js';
-import { peek } from './probe.js';
+import { type Peek, peek } from './probe.js';
+import type { Relay } from './relay.js';
 import type { Sites } from './sites/index.js';
 import { type DirectLink, NeedsBrowser, NeedsPassword, SiteError, SiteWait } from './sites/site.js';
 import { freeName, type Unpacker } from './unpack.js';
@@ -137,6 +138,7 @@ export class Downloads {
     private unpacker: Unpacker,
     private sites: Sites,
     private browser: Browser,
+    private relay: Relay,
     private root: string,
   ) {}
 
@@ -632,13 +634,14 @@ export class Downloads {
         this.#setStatus(row.id, 'preparing');
         link = await this.#findLink(row, controller.signal);
         if (this.#status(row.id) !== 'preparing') return;
-        this.#saveLink(row.id, link);
+        if (site.once) link = await this.#openOnce(row, link, controller.signal);
+        else this.#saveLink(row.id, link);
         if (row.unnamed && link.file) {
           this.#giveName(row, link.file);
           row = this.#row(row.id)!;
         }
       }
-      const proxy = await this.network.proxyFor(row.route_id);
+      const proxy = site?.once ? null : await this.network.proxyFor(row.route_id);
       mkdirSync(row.dir, { recursive: true });
       const split = Math.min(connections, site?.connections ?? 16, site ? this.#mostFor(row) : 16);
       const gid = await this.aria2.add(link, row.dir, row.name, split, proxy);
@@ -667,15 +670,33 @@ export class Downloads {
 
   /** What's wrong when a link gives a message, an ad or another version instead of the wanted file. */
   async #problemWith(row: FileRow, link: DirectLink, signal: AbortSignal): Promise<Error | null> {
-    const file = await peek(this.network, row.route_id, link.url, link.headers, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+    return this.#problemIn(row, link, await peek(this.network, row.route_id, link.url, link.headers, AbortSignal.any([signal, AbortSignal.timeout(30_000)])));
+  }
+
+  #problemIn(row: FileRow, link: DirectLink, file: Peek): Error | null {
     if (file.status === 429 || file.status === 503) throw new SiteWait('The site wants a break', 120);
     if (!file.isFile) return new SiteWait(`The site gave no file (it answered ${file.status})`, 300);
     if (row.unnamed) link.file = { name: fileNameFrom(file.disposition, file.url), size: file.size };
     return !row.total || !file.size || file.size === row.total ? null : new SiteError('The file on the site has changed');
   }
 
+  /** Opens a link that works only once, and gives the one for aria2. */
+  async #openOnce(row: FileRow, real: DirectLink, signal: AbortSignal): Promise<DirectLink> {
+    const { link, behind, close } = await this.relay.open(row.route_id, real, row.done ? row.total : 0, signal);
+    try {
+      const problem = behind && this.#problemIn(row, link, behind);
+      if (problem) throw problem;
+      return link;
+    } catch (error) {
+      close();
+      throw error;
+    }
+  }
+
   async #findLink(row: FileRow, signal: AbortSignal): Promise<DirectLink> {
-    if (row.link) {
+    const once = !!this.sites.for(row.url)?.once;
+    if (row.link && once) this.#saveLink(row.id, null);
+    else if (row.link) {
       const link = JSON.parse(row.link) as DirectLink;
       // Checked when it was found. Some sites don't like it when a link is opened again right away.
       if (this.#fresh.delete(row.id)) return link;
@@ -685,7 +706,7 @@ export class Downloads {
     try {
       const link = await this.sites.link(row.url, row.route_id, signal, row.link_password ?? '');
       if (link) {
-        const problem = await this.#problemWith(row, link, signal);
+        const problem = once ? null : await this.#problemWith(row, link, signal);
         if (problem) throw problem;
         return link;
       }
@@ -715,13 +736,14 @@ export class Downloads {
     return false;
   }
 
-  /** Counts the times a link failed without any progress. When a new one takes a captcha, the old one gets a few more tries. */
+  /** Counts the times a link failed without any progress. One from a captcha gets a few tries, and so does a site whose links work once. */
   #mayTryAgain(row: FileRow): boolean {
-    const needsPerson = !this.sites.for(row.url)?.link;
+    const site = this.sites.for(row.url);
+    const needsPerson = !site?.link;
     // The site may only be busy with another file for this address. A new captcha would not help then.
     if (needsPerson && this.#othersFrom(row)) return true;
     const doubts = (this.#doubts.get(row.id) ?? 0) + 1;
-    const again = needsPerson && doubts < MAX_DOUBTS;
+    const again = (needsPerson || !!site?.once) && doubts < MAX_DOUBTS;
     if (again) this.#doubts.set(row.id, doubts);
     else this.#doubts.delete(row.id);
     return again;

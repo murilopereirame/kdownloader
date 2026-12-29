@@ -80,5 +80,7 @@ export const onefichier: Site = {
   },
   buttons: [],
   connections: 1,
+  // The second time it answers 410.
+  once: true,
   oneAtATime: true,
 };
