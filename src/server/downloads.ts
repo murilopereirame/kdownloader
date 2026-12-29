@@ -641,7 +641,7 @@ export class Downloads {
           row = this.#row(row.id)!;
         }
       }
-      const proxy = site?.once ? null : await this.network.proxyFor(row.route_id);
+      const proxy = site?.once ? null : await this.network[site ? 'siteProxyFor' : 'proxyFor'](row.route_id);
       mkdirSync(row.dir, { recursive: true });
       const split = Math.min(connections, site?.connections ?? 16, site ? this.#mostFor(row) : 16);
       const gid = await this.aria2.add(link, row.dir, row.name, split, proxy);
