@@ -81,6 +81,8 @@ When a link has a password, **Add links** shows a field for it. This works for 1
 
 VikingFile, DataNodes, AkiraBox and Mocha ask for a captcha for every file. The download then says **Solve a captcha**. Press its check mark, tick the box on the page that opens, and the download starts by itself. A pause doesn't need a new captcha unless the link has run out.
 
+Links from FileDitch work too. FileDitch checks the browser by itself, without a captcha. The app opens its page in the background, which takes a few seconds per file.
+
 1fichier refuses servers, proxies and VPNs, and gives one file at a time.
 
 Docker doesn't let Chromium use its own sandbox, so the container is what separates these pages from the rest of your computer.

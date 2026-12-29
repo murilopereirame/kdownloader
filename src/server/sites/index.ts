@@ -1,6 +1,7 @@
 import type { Network } from '../network.js';
 import { akirabox, datanodes, vikingfile } from './captcha.js';
 import { drive } from './drive.js';
+import { fileditch } from './fileditch.js';
 import type { FlareSolverr } from './flaresolverr.js';
 import { gofile } from './gofile.js';
 import { mediafire } from './mediafire.js';
@@ -10,7 +11,7 @@ import { rootz } from './rootz.js';
 import type { DirectLink, FoundFile, Site } from './site.js';
 import { Web } from './web.js';
 
-const SITES: Site[] = [drive, mediafire, gofile, rootz, onefichier, vikingfile, datanodes, akirabox, mocha];
+const SITES: Site[] = [drive, mediafire, gofile, rootz, onefichier, vikingfile, datanodes, akirabox, mocha, fileditch];
 
 export class Sites {
   #kept = new Map<number, Map<string, { value: Promise<unknown>; until: number }>>();
