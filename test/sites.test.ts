@@ -204,6 +204,64 @@ describe('sites', () => {
     server.close();
   });
 
+  it('opens a link that works only once exactly once, also when it goes on', async () => {
+    let links = 0;
+    let breakAt = Infinity;
+    const opened: string[] = [];
+    const server = http.createServer(async (req, res) => {
+      const again = opened.includes(req.url!);
+      opened.push(req.url!);
+      if (again) return void res.writeHead(410).end();
+      const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0);
+      res.writeHead(from ? 206 : 200, {
+        'content-length': site.data.length - from,
+        'content-disposition': 'attachment; filename="Real name.bin"',
+        'accept-ranges': 'bytes',
+        ...(from ? { 'content-range': `bytes ${from}-${site.data.length - 1}/${site.data.length}` } : {}),
+      });
+      for (let at = from; at < site.data.length && !res.destroyed; at += 100_000) {
+        if (at - from > breakAt) return void res.destroy();
+        res.write(site.data.subarray(at, at + 100_000));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await start({
+      sites: [
+        {
+          ...pages(async () => ({ url: `${origin}/${++links}`, headers: {} })),
+          find: async (url) => [{ url: url.href, name: 'unknown', size: 0, unnamed: true }],
+          once: true,
+          connections: 1,
+        },
+      ],
+    });
+    const url = `${site.url}/page/a.bin`;
+    await add(call, [url], null, '', { items: [{ url, name: 'unknown', size: 0, routeId: 1, unnamed: true }] });
+    const [first] = await until(() => files(call), ([file]) => file!.done > 1_000_000);
+    expect(first!.name).toBe('Real name.bin');
+    const [{ id }] = (await call('GET', '/api/downloads')).body.packages;
+    await call('POST', `/api/downloads/${id}/pause`);
+    const least = (await files(call))[0]!.done;
+    // The next link breaks off, and a third one brings the rest.
+    breakAt = 1_500_000;
+    await call('POST', `/api/downloads/${id}/resume`);
+    await until(() => files(call), () => links === 3);
+    breakAt = Infinity;
+    await until(
+      () => files(call),
+      ([file]) => {
+        expect(file!.done).toBeGreaterThanOrEqual(least);
+        return file!.status === 'done';
+      },
+    );
+    expect(opened).toEqual(['/1', '/2', '/3']);
+    expect(sha(kd!.read('sam', 'Real name.bin'))).toBe(sha(site.data));
+    server.close();
+  });
+
   it('never saves a web page as the file', async () => {
     await start({ sites: [pages(async () => ({ url: `${site.url}/page`, headers: {} }))] });
     await add(call, [`${site.url}/page/a.bin`]);
