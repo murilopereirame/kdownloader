@@ -1,4 +1,4 @@
-import { interceptors, request } from 'undici';
+import { type Dispatcher, interceptors, request } from 'undici';
 import type { CheckedLink } from '../shared/types.js';
 import { groupParts } from '../shared/parts.js';
 import { fileNameFrom } from './names.js';
@@ -20,6 +20,36 @@ export interface Peek {
   text: string;
 }
 
+/** Tells what a response holds. Reads it only when it's a web page. */
+export async function describe(response: Dispatcher.ResponseData, url: string): Promise<Peek> {
+  response.body.on('error', () => {});
+  const header = (name: string) => {
+    const value = response.headers[name];
+    return Array.isArray(value) ? value[0] : value;
+  };
+  const { statusCode: status } = response;
+  const disposition = header('content-disposition');
+  const range = /\/(\d+)$/.exec(header('content-range') ?? '')?.[1];
+  // 416 is how some servers answer a range request for an empty file.
+  const failed = status >= 400 && status !== 416;
+  const isPage = !disposition && /^text\/html/i.test(header('content-type') ?? '');
+  let text = '';
+  if (isPage) {
+    for await (const chunk of response.body) {
+      text += (chunk as Buffer).toString('utf8');
+      if (text.length > 100_000) break;
+    }
+  }
+  return {
+    status,
+    url: (response.context as { history?: URL[] } | undefined)?.history?.at(-1)?.href ?? url,
+    disposition,
+    size: failed ? 0 : Number(range ?? (status === 200 ? header('content-length') : 0) ?? 0),
+    isFile: !failed && !isPage,
+    text,
+  };
+}
+
 /** Asks for the first byte of a link, to learn what is behind it. */
 export async function peek(
   network: Network,
@@ -36,32 +66,7 @@ export async function peek(
       headers: { 'user-agent': USER_AGENT, 'accept-encoding': 'identity', ...headers, range: 'bytes=0-0' },
       signal: AbortSignal.any([signal, controller.signal]),
     });
-    response.body.on('error', () => {});
-    const header = (name: string) => {
-      const value = response.headers[name];
-      return Array.isArray(value) ? value[0] : value;
-    };
-    const { statusCode: status } = response;
-    const disposition = header('content-disposition');
-    const range = /\/(\d+)$/.exec(header('content-range') ?? '')?.[1];
-    // 416 is how some servers answer a range request for an empty file.
-    const failed = status >= 400 && status !== 416;
-    const isPage = !disposition && /^text\/html/i.test(header('content-type') ?? '');
-    let text = '';
-    if (isPage) {
-      for await (const chunk of response.body) {
-        text += (chunk as Buffer).toString('utf8');
-        if (text.length > 100_000) break;
-      }
-    }
-    return {
-      status,
-      url: (response.context as { history?: URL[] } | undefined)?.history?.at(-1)?.href ?? url,
-      disposition,
-      size: failed ? 0 : Number(range ?? (status === 200 ? header('content-length') : 0) ?? 0),
-      isFile: !failed && !isPage,
-      text,
-    };
+    return await describe(response, url);
   } finally {
     controller.abort();
   }
