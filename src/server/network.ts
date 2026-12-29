@@ -168,12 +168,17 @@ export class Network {
 
   /** The route set for a site or its parent domain, else the direct one. */
   routeForHost(host: string): number {
+    return this.ruleFor(host) ?? DIRECT;
+  }
+
+  /** The route set for this site, or null when there is none. */
+  ruleFor(host: string): number | null {
     const labels = host.toLowerCase().split('.');
     for (let i = 0; i < labels.length; i++) {
       const row = this.db.prepare('SELECT route_id FROM sites WHERE host = ?').get(labels.slice(i).join('.'));
       if (row) return row.route_id as number;
     }
-    return DIRECT;
+    return null;
   }
 
   /** The proxy of a route as other containers have to be told about it. `null` means the normal connection. */

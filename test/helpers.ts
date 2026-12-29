@@ -21,12 +21,14 @@ export async function fileSite(size = 6 * 1024 * 1024, rate = Infinity) {
   const requests: { path: string; range: string | undefined; agent: string | undefined }[] = [];
   /** Other files, by path. Everything else gets the random data. */
   const extra = new Map<string, Buffer>();
-  const site = { data, extra, requests, rate, port: 0, url: '', connections: 0, close: () => {} };
+  /** Redirects, by path. */
+  const moves = new Map([['/moved', '/real%20name.bin']]);
+  const site = { data, extra, moves, requests, rate, port: 0, url: '', connections: 0, close: () => {} };
   const server = http.createServer(async (req, res) => {
     requests.push({ path: req.url!, range: req.headers.range, agent: req.headers['user-agent'] });
     if (req.url === '/ip') return void res.end(JSON.stringify({ ip: '203.0.113.7', city: 'Amsterdam', country: 'NL' }));
     if (req.url === '/page') return void res.writeHead(200, { 'content-type': 'text/html' }).end('<p>hi</p>');
-    if (req.url === '/moved') return void res.writeHead(302, { location: '/real%20name.bin' }).end();
+    if (moves.has(req.url!)) return void res.writeHead(302, { location: moves.get(req.url!) }).end();
     if (req.url === '/gone') return void res.writeHead(404).end();
     const data = extra.get(req.url!) ?? site.data;
     const size = data.length;
