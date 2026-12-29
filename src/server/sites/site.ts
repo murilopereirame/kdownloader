@@ -26,10 +26,12 @@ export interface Site {
   matches(url: URL): boolean;
   /** Names and sizes behind a link. A folder gives several files. */
   find(url: URL, web: Web): Promise<FoundFile[]>;
+  /** Looks whether the file can be had before a browser opens for it. Throws when it can't, also when the password is wrong. */
+  check?(url: URL, web: Web): Promise<void>;
   /** Gets the direct link without a browser. Left out when the site always asks for a captcha. */
   link?(url: URL, web: Web): Promise<DirectLink>;
-  /** In the browser: the buttons that lead to the file. They are pressed as they show up. */
-  buttons: string[];
+  /** In the browser: the buttons that lead to the file, as CSS or as XPath that starts with //. They are pressed as they show up. */
+  buttons: string[] | ((url: URL) => string[]);
   /** The most connections the site allows for one file. */
   connections?: number;
   /** Whether the site only gives out one file at a time. */
