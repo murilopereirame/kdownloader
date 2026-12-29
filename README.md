@@ -20,7 +20,7 @@
 - HTTP proxies, SOCKS5 proxies and WireGuard VPNs, chosen for each site or each download. If one drops, its downloads pause. They never switch to your normal connection.
 - Accounts, each with their own list and folder.
 - Webhooks that tell you when a download needs a captcha or a password, finishes or fails.
-- Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes, AkiraBox, Mocha and FileDitch. Folders work for the first three and Mocha.
+- Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes, AkiraBox and Mocha. Folders work for the first three and Mocha.
 - Pages behind a Cloudflare check are opened with [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr). When a site asks for a captcha, you solve it inside the app, in a browser that uses the same route as the download.
 
 **Not there yet**
@@ -80,7 +80,7 @@ When a link has a password, **Add links** shows a field for it. This works for 1
 
 VikingFile, DataNodes, AkiraBox and Mocha ask for a captcha for every file. The download then says **Solve a captcha**. Press its check mark, tick the box on the page that opens, and the download starts by itself. A pause doesn't need a new captcha unless the link has run out.
 
-FileDitch checks the browser by itself, without a captcha. The app opens its page in the background, which takes a few seconds per file.
+Links from FileDitch work too. FileDitch checks the browser by itself, without a captcha. The app opens its page in the background, which takes a few seconds per file.
 
 1fichier refuses servers, proxies and VPNs, and gives one file at a time.
 
