@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import dns from 'node:dns';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DIRECTLY } from '../src/server/bridge.js';
 import { DIRECT } from '../src/server/db.js';
 import { add, type Call, fileSite, files, httpProxy, kdownloader, sha, socksProxy, until } from './helpers.js';
 
@@ -25,6 +30,53 @@ afterEach(async () => {
 });
 
 describe('routes', () => {
+  it('takes IPv4 first, also where the system prefers IPv6', async () => {
+    const [six, four] = [{ address: '2001:db8::1', family: 6 }, { address: '192.0.2.1', family: 4 }];
+    const spy = vi.spyOn(dns, 'lookup').mockImplementation(((_: string, __: object, done: any) => done(null, [six, four])) as never);
+    const look = (all: boolean) => new Promise((resolve) => DIRECTLY.lookup(HOST, { all }, (_, ...found) => resolve(found)));
+    expect(await look(true)).toEqual([[four, six]]);
+    expect(await look(false)).toEqual(['192.0.2.1', 4]);
+    spy.mockRestore();
+    await start();
+  });
+
+  it('gets files of a site through the app when there is IPv6, so that all of it comes from one address', async () => {
+    const lo = os.networkInterfaces();
+    const six = { address: '2001:db8::2', family: 'IPv6', internal: false } as os.NetworkInterfaceInfo;
+    const spy = vi.spyOn(os, 'networkInterfaces').mockReturnValue({ ...lo, eth9: [six] });
+    // The one thing the app can't change on its way: a proxied request asks to close the connection.
+    const seen = new Set<string | undefined>();
+    const server = http.createServer((req, res) => {
+      if (/aria2/i.test(req.headers['user-agent'] ?? '')) seen.add(req.headers.connection);
+      const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0);
+      const data = site.data.subarray(from);
+      res.writeHead(req.headers.range ? 206 : 200, {
+        'content-length': data.length,
+        'content-disposition': 'attachment',
+        ...(req.headers.range ? { 'content-range': `bytes ${from}-${site.data.length - 1}/${site.data.length}` } : {}),
+      });
+      res.end(data);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/page/a.bin`;
+    await start({
+      sites: [
+        {
+          matches: ({ pathname }) => pathname.startsWith('/page/'),
+          find: async ({ href }) => [{ url: href, name: 'a.bin', size: site.data.length }],
+          link: async ({ href }) => ({ url: href, headers: { 'user-agent': 'aria2' } }),
+          buttons: [],
+        },
+      ],
+    });
+    await add(call, [url]);
+    await status('done');
+    expect(sha(kd.read('sam', 'a.bin'))).toBe(sha(site.data));
+    expect(seen).toContain('close');
+    spy.mockRestore();
+    server.close();
+  });
+
   it('downloads through an HTTP proxy with a login', async () => {
     const proxy = await httpProxy({ [HOST]: site.port }, 'me:s3cret:x');
     await start();

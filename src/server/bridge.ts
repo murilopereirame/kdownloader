@@ -1,5 +1,6 @@
+import dns from 'node:dns';
 import http from 'node:http';
-import type { AddressInfo, Socket } from 'node:net';
+import net, { type AddressInfo, type LookupFunction, type Socket } from 'node:net';
 import { SocksClient } from 'socks';
 
 export interface ProxyTarget {
@@ -10,6 +11,34 @@ export interface ProxyTarget {
 }
 
 type Connect = (target: ProxyTarget, host: string, port: number) => Promise<Socket>;
+
+/** Gives the IPv4 addresses of a name first. */
+const lookup: LookupFunction = (host, options, done) =>
+  dns.lookup(host, { ...options, all: true }, (error, found) => {
+    if (error) return done(error, '', 0);
+    const sorted = found.toSorted((a, b) => a.family - b.family);
+    if (options.all) done(null, sorted);
+    else done(null, sorted[0]!.address, sorted[0]!.family);
+  });
+
+/**
+ * How to connect without a proxy. Some links only work for the address that opened them first, so everything has to
+ * choose the same way between IPv4 and IPv6. IPv6 is for when there's no IPv4, and not for when that is a bit slow.
+ */
+export const DIRECTLY = { lookup, autoSelectFamily: true, autoSelectFamilyAttemptTimeout: 5000 };
+
+export const viaNothing: Connect = (_, host, port) =>
+  new Promise((resolve, reject) => {
+    const socket = net.connect({ ...DIRECTLY, host, port });
+    const timer = setTimeout(() => socket.destroy(new Error('No answer in time')), 15_000);
+    socket.once('error', reject);
+    socket.once('close', () => clearTimeout(timer));
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      socket.off('error', reject);
+      resolve(socket);
+    });
+  });
 
 /** Host names are passed on unresolved, so the proxy looks them up and the normal connection never sees them. */
 export const viaSocks: Connect = async (target, host, port) => {
@@ -61,7 +90,8 @@ export const viaHttp: Connect = (target, host, port) =>
 
 /**
  * A small HTTP proxy on localhost, without a login, that sends everything on to another proxy.
- * aria2 only speaks HTTP to proxies, and the browser can't log in to one by itself.
+ * aria2 only speaks HTTP to proxies, and the browser can't log in to one by itself. With `viaNothing` it leads to the
+ * normal connection.
  */
 export class ProxyBridge {
   #server: http.Server;

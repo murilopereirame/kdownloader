@@ -1,8 +1,9 @@
 import { Agent, type Dispatcher, ProxyAgent, request } from 'undici';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import type { RouteType, RouteView, SiteRule } from '../shared/types.js';
-import { ProxyBridge, viaHttp, viaSocks } from './bridge.js';
+import { DIRECTLY, ProxyBridge, viaHttp, viaNothing, viaSocks } from './bridge.js';
 import type { VpnConfig } from './config.js';
 import { DIRECT, type Db } from './db.js';
 import { UserError } from './errors.js';
@@ -40,6 +41,9 @@ const authHeader = (proxy: NonNullable<Proxy>) =>
   proxy.username
     ? `Basic ${Buffer.from(`${proxy.username}:${proxy.password ?? ''}`).toString('base64')}`
     : undefined;
+
+const hasIpv6 = () =>
+  Object.values(os.networkInterfaces()).some((list) => list?.some(({ family, internal, address }) => family === 'IPv6' && !internal && !/^fe80:/i.test(address)));
 
 /**
  * Knows every route and hands out the proxy for it. A route that can't be used always
@@ -195,17 +199,26 @@ export class Network {
     return { url: await this.#bridge(row), username: null, password: null };
   }
 
+  /**
+   * For a file of a site. Sites may give it only to the address that asked for it. With IPv6 there are two of them,
+   * and aria2 and the browser would choose for themselves, so they are sent through this program.
+   */
+  async siteProxyFor(id: number): Promise<Proxy> {
+    const proxy = await this.proxyFor(id);
+    return proxy ?? (hasIpv6() ? { url: await this.#bridge(this.#row(id)), username: null, password: null } : null);
+  }
+
   /** The same for the browser, which can't log in to a proxy by itself. */
   async browserProxyFor(id: number): Promise<string | null> {
-    const proxy = await this.proxyFor(id);
+    const proxy = await this.siteProxyFor(id);
     return proxy?.username ? this.#bridge(this.#row(id)) : (proxy?.url ?? null);
   }
 
   #bridge(row: RouteRow): Promise<string> {
     let entry = this.#bridges.get(row.id);
     if (!entry) {
-      const target = { host: row.host!, port: row.port!, username: row.username, password: row.password };
-      const bridge = new ProxyBridge(target, row.type === 'socks5' ? viaSocks : viaHttp);
+      const target = { host: row.host ?? '', port: row.port ?? 0, username: row.username, password: row.password };
+      const bridge = new ProxyBridge(target, { direct: viaNothing, socks5: viaSocks, http: viaHttp, vpn: viaHttp }[row.type]);
       entry = { bridge, url: bridge.start() };
       this.#bridges.set(row.id, entry);
     }
@@ -218,7 +231,7 @@ export class Network {
       dispatcher = this.proxyFor(id).then((proxy) =>
         proxy
           ? new ProxyAgent({ uri: proxy.url, token: authHeader(proxy), proxyTunnel: false, connectTimeout: 15_000 })
-          : new Agent({ connectTimeout: 15_000 }),
+          : new Agent({ connectTimeout: 15_000, connect: DIRECTLY }),
       );
       dispatcher.catch(() => this.#dispatchers.delete(id));
       this.#dispatchers.set(id, dispatcher);
