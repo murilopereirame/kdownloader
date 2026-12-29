@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fileditch } from '../src/server/sites/fileditch.js';
 import { sign } from '../src/server/sites/gofile.js';
 import { Sites } from '../src/server/sites/index.js';
 import { mocha } from '../src/server/sites/mocha.js';
@@ -58,6 +59,10 @@ describe('sites', () => {
       'https://akirabox.to/k0embkoMW3Vb/file',
       'https://akirabox.com/k0embkoMW3Vb/file',
       'https://mocha.my/share/mwS7B5R06BNodNCqArBhv6uI8_3_kjwn',
+      'https://itsfileditchfiles.st/balpha0/b7e2d1c0a9f8e7d6c5b4/notes.txt',
+      'https://itsfileditchfiles.st/b80/DNcMqxkrbvBjAUeOHPM.zip',
+      'https://fileditchfiles.me/file.php?f=%2Fb80%2FDNcMqxkrbvBjAUeOHPM.zip',
+      'https://fileditchvids.st/charlie21/aa59bb5b707fb30f002e/cat.mp4',
     ]) {
       expect(sites.isPage(url), url).toBe(true);
     }
@@ -66,6 +71,9 @@ describe('sites', () => {
       'https://a-6.1fichier.com/p1234567890',
       'https://store1.gofile.io/download/web/361cfd6b/name.bin',
       'https://mocha.my/dl/mwS7B5R06BNodNCq',
+      'https://itsfileditchfiles.st/',
+      'https://itsfileditchfiles.st/api/b80/DNcMqxkrbvBjAUeOHPM.zip',
+      'https://fileditchhot.st/charlie21/aa59bb5b707fb30f002e/cat.mp4',
       'https://notgofile.io/d/sBZy27yV',
       'https://example.com/?id=0B9P1L--7Wd2vU3VUVlFnbTgtS2c',
     ]) {
@@ -411,6 +419,23 @@ describe('sites', () => {
     await expect(mocha.check!(url, web({ ...share, status: 'finalizing' }))).rejects.toThrow(SiteWait);
     await expect(mocha.check!(url, web({ ...share, dmcaLocked: true }))).rejects.toThrow('blocked');
     await expect(mocha.check!(url, web({ error: 'Share link has expired' }))).rejects.toThrow('Mocha says: Share link has expired');
+  });
+
+  it('asks FileDitch whether a file is there before a browser opens', async () => {
+    const asked: string[] = [];
+    const web = (answer: object) => ({ json: async (url: string) => (asked.push(url), answer) }) as unknown as Web;
+    const there = web({ status: true, size: 5 });
+    const file = { url: 'https://itsfileditchfiles.st/b80/ab12/100%25%20%2B%20more.zip', name: '100% + more.zip', size: 5 };
+    expect(await fileditch.find(new URL('https://itsfileditchfiles.st/b80/ab12/100%25%20+%20more.zip'), there)).toEqual([file]);
+    expect(await fileditch.find(new URL('https://itsfileditchfiles.st/file.php?f=/b80/ab12/100%25%20%2B%20more.zip'), there)).toEqual([file]);
+    expect(await fileditch.find(new URL(file.url), there)).toEqual([file]);
+    expect(new Set(asked)).toEqual(new Set(['https://itsfileditchfiles.st/api/b80/ab12/100%25%20%2B%20more.zip']));
+
+    const url = new URL(file.url);
+    await fileditch.check!(url, there);
+    await expect(fileditch.check!(url, web({ status: false, size: null }))).rejects.toThrow('File not found');
+    await expect(fileditch.check!(url, web({ status: 'unknown', size: null }))).rejects.toThrow(SiteWait);
+    await expect(fileditch.check!(url, web({ error: 'bad-path' }))).rejects.toThrow('FileDitch says: bad-path');
   });
 
   it('gets past Cloudflare with FlareSolverr, through the same route', async () => {
