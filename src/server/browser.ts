@@ -14,6 +14,8 @@ export interface PageOptions {
   url: string;
   /** Pressed as they show up, once any captcha on the page is solved. */
   buttons: string[];
+  /** Filled in where the page asks for one. */
+  password: string;
   /** The route's proxy, or null for the normal connection. */
   proxy: string | null;
   width: number;
@@ -29,12 +31,23 @@ const KEYS: Record<string, number> = {
 export const PAGE_KEYS = Object.keys(KEYS);
 
 /** Runs inside the page. Says whether a captcha is in the way, and presses the next button when none is. */
-function step(buttons: string[]): boolean {
+function step(buttons: string[], password: string): boolean {
   const answers = [...document.querySelectorAll<HTMLInputElement>('[name="cf-turnstile-response"], [name="h-captcha-response"], [name="g-recaptcha-response"]')];
   if (answers.length ? !answers.some(({ value }) => value) : document.querySelector('.cf-turnstile, .h-captcha, .g-recaptcha')) return true;
+  const field = document.querySelector<HTMLInputElement>('input[type="password"]');
+  if (password && field && !field.value && field.getClientRects().length) {
+    // Set the way the browser does it, so that the scripts of the page notice.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, password);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
   const pressed = ((window as any).kdPressed ??= new Map()) as Map<string, number>;
   for (const selector of buttons) {
-    const button = [...document.querySelectorAll<HTMLButtonElement>(selector)].find((element) => !element.disabled && element.getClientRects().length);
+    const list: HTMLButtonElement[] = [];
+    if (selector.startsWith('//')) {
+      const found = document.evaluate(selector, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);
+      for (let i = 0; i < found.snapshotLength; i++) list.push(found.snapshotItem(i) as HTMLButtonElement);
+    } else list.push(...document.querySelectorAll<HTMLButtonElement>(selector));
+    const button = list.find((element) => !element.disabled && element.getClientRects().length);
     if (!button || Date.now() - (pressed.get(selector) ?? 0) < 8000) continue;
     pressed.set(selector, Date.now());
     button.click();
@@ -187,7 +200,7 @@ export class BrowserPage {
   }
 
   async #step(): Promise<void> {
-    const expression = `(${step.toString()})(${JSON.stringify(this.options.buttons)})`;
+    const expression = `(${step.toString()})(${JSON.stringify(this.options.buttons)}, ${JSON.stringify(this.options.password)})`;
     // Counts as a press by the person, so a button that opens a new window works too.
     const answer = await this.#send('Runtime.evaluate', { expression, returnByValue: true, userGesture: true }).catch(() => null);
     if (typeof answer?.result?.value === 'boolean') this.captcha = answer.result.value;

@@ -26,21 +26,28 @@ let file: Awaited<ReturnType<typeof fileSite>>;
 let server: http.Server;
 let proxy: Awaited<ReturnType<typeof httpProxy>>;
 let easy = false;
+/** Whether the page wants a password before it shows its button. */
+let locked = false;
 /** How often the real link was only looked at. */
 let checks = 0;
+
+const FORM = `<form onsubmit="event.preventDefault(); if (typed === 'sesame') { this.remove(); get.hidden = false; }">
+<input type="password" oninput="typed = this.value"><button>Unlock</button></form><script>get.hidden = true;</script>`;
 
 const site: Site = {
   matches: (url) => url.pathname.startsWith('/page/'),
   find: async (url) => [{ url: url.href, name: url.pathname.split('/').at(-1)!, size: file.data.length }],
-  buttons: ['#get'],
+  buttons: () => ['form button', '//button[text()="Get"]'],
 };
 
 beforeEach(async () => {
   file = await fileSite(2 * 1024 * 1024);
   checks = 0;
+  locked = false;
   server = http.createServer((req, res) => {
     if (req.url!.startsWith('/page/')) {
-      return void res.writeHead(200, { 'content-type': 'text/html' }).end(easy ? PAGE.replace('response"', 'response" value="x"') : PAGE);
+      const page = locked ? PAGE + FORM : PAGE;
+      return void res.writeHead(200, { 'content-type': 'text/html' }).end(easy ? page.replace('response"', 'response" value="x"') : page);
     }
     if (req.url === '/setup.exe') return void res.writeHead(200, { 'content-disposition': 'attachment', 'content-length': 9 }).end('unwanted!');
     if (req.url !== '/real' || !req.headers.cookie?.includes('visitor=yes')) return void res.writeHead(404, { 'content-type': 'text/html' }).end();
@@ -79,6 +86,15 @@ describe.skipIf(!browserPath && !process.env.CI)('captcha browser', () => {
   it('gets the file by itself when nothing is in the way', async () => {
     easy = true;
     await add(call, [`http://${HOST}/page/a.bin`]);
+    await status('done');
+    expect(sha(kd.read('sam', 'a.bin'))).toBe(sha(file.data));
+  });
+
+  it('fills in the password of the link', async () => {
+    easy = locked = true;
+    const { body } = await call('POST', '/api/check', { text: `http://${HOST}/page/a.bin`, routeId: null });
+    const [{ url, name, size, routeId }] = body;
+    await add(call, [url], null, '', { items: [{ url, name, size, routeId, linkPassword: 'sesame' }] });
     await status('done');
     expect(sha(kd.read('sam', 'a.bin'))).toBe(sha(file.data));
   });

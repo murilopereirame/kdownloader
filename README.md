@@ -20,7 +20,7 @@
 - HTTP proxies, SOCKS5 proxies and WireGuard VPNs, chosen for each site or each download. If one drops, its downloads pause. They never switch to your normal connection.
 - Accounts, each with their own list and folder.
 - Webhooks that tell you when a download needs a captcha or a password, finishes or fails.
-- Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes and AkiraBox. Folders work for the first three.
+- Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes, AkiraBox and Mocha. Folders work for the first three and Mocha.
 - Pages behind a Cloudflare check are opened with [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr). When a site asks for a captcha, you solve it inside the app, in a browser that uses the same route as the download.
 
 **Not there yet**
@@ -72,13 +72,13 @@ Add it in the app under **Settings, Routes**. A user name and password are optio
 
 ## Links with a password
 
-When a link has a password, **Add links** shows a field for it. This works for 1fichier, Gofile, MediaFire and Rootz. For DataNodes you type it on the page that opens for the captcha. If a password turns out to be wrong, the download waits, and its key button takes a new one.
+When a link has a password, **Add links** shows a field for it. This works for 1fichier, Gofile, MediaFire, Mocha and Rootz. For DataNodes you type it on the page that opens for the captcha. If a password turns out to be wrong, the download waits, and its key button takes a new one.
 
 1fichier only tells the name of a locked file when its download starts. Until then the app shows the code of the link. Several locked links added together stay together, so the parts of an archive still get unpacked.
 
 ## Captchas
 
-VikingFile, DataNodes and AkiraBox ask for a captcha for every file. The download then says **Solve a captcha**. Press its check mark, tick the box on the page that opens, and the download starts by itself. A pause doesn't need a new captcha unless the link has run out.
+VikingFile, DataNodes, AkiraBox and Mocha ask for a captcha for every file. The download then says **Solve a captcha**. Press its check mark, tick the box on the page that opens, and the download starts by itself. A pause doesn't need a new captcha unless the link has run out.
 
 1fichier refuses servers, proxies and VPNs, and gives one file at a time.
 

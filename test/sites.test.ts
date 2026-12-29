@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sign } from '../src/server/sites/gofile.js';
 import { Sites } from '../src/server/sites/index.js';
+import { mocha } from '../src/server/sites/mocha.js';
 import { onefichier } from '../src/server/sites/onefichier.js';
 import { NeedsPassword, type Site, SiteWait } from '../src/server/sites/site.js';
 import type { Web } from '../src/server/sites/web.js';
@@ -56,6 +57,7 @@ describe('sites', () => {
       'https://datanodes.to/ir2jcdoeq1ml/name.bin',
       'https://akirabox.to/k0embkoMW3Vb/file',
       'https://akirabox.com/k0embkoMW3Vb/file',
+      'https://mocha.my/share/mwS7B5R06BNodNCqArBhv6uI8_3_kjwn',
     ]) {
       expect(sites.isPage(url), url).toBe(true);
     }
@@ -63,6 +65,7 @@ describe('sites', () => {
       'https://download2389.mediafire.com/68u17vfdxw3g/allrnsejnuwi1lu/name.zip',
       'https://a-6.1fichier.com/p1234567890',
       'https://store1.gofile.io/download/web/361cfd6b/name.bin',
+      'https://mocha.my/dl/mwS7B5R06BNodNCq',
       'https://notgofile.io/d/sBZy27yV',
       'https://example.com/?id=0B9P1L--7Wd2vU3VUVlFnbTgtS2c',
     ]) {
@@ -373,6 +376,41 @@ describe('sites', () => {
     expect((await visit('sesame', [asks, asks, link])).paused).toEqual([60]);
     expect((await visit('', [asks])).result).toMatchObject({ message: 'Needs its password' });
     expect((await visit('nope', [asks, `Incorrect password.${asks}`])).result).toMatchObject({ message: 'Wrong password' });
+  });
+
+  it('lists what Mocha shares, and checks it before a browser opens', async () => {
+    const share = { originalName: 'a.rar', fileSize: 5, status: 'ready', passwordProtected: false };
+    const entries = [
+      { path: 'a.rar', fileName: 'a.rar', fileSize: 1 },
+      { path: 'more/b "2".rar', fileName: 'b "2".rar', fileSize: 2 },
+    ];
+    const web = (answer: { error?: string; passwordProtected?: boolean; [key: string]: unknown }, password = '') =>
+      ({
+        password,
+        json: async (url: string, { json }: { json?: { password: string } } = {}) => {
+          if (url.endsWith('/verify-password')) return json!.password === 'sesame' ? { ok: true, accessToken: 'T' } : { error: 'Incorrect password' };
+          if (url.includes('/folder')) return answer.passwordProtected && !url.endsWith('?accessToken=T') ? { error: 'Password required' } : { entries };
+          return answer.error ? answer : { share: answer };
+        },
+      }) as unknown as Web;
+    const url = new URL('https://www.mocha.my/share/Ab_-1');
+    expect(await mocha.find(url, web(share))).toEqual([{ url: 'https://mocha.my/share/Ab_-1', name: 'a.rar', size: 5, locked: false }]);
+    const found = await mocha.find(url, web({ isFolder: true }));
+    expect(found.map(({ name, size }) => [name, size])).toEqual([['a.rar', 1], ['b "2".rar', 2]]);
+    const second = new URL(found[1]!.url);
+    expect(await mocha.find(second, web({ isFolder: true }))).toEqual([found[1]]);
+
+    const locked = { isFolder: true, passwordProtected: true };
+    await expect(mocha.find(url, web(locked))).rejects.toThrow('Needs its password');
+    await expect(mocha.find(url, web(locked, 'nope'))).rejects.toThrow('Wrong password');
+    expect(await mocha.find(url, web(locked, 'sesame'))).toHaveLength(2);
+
+    await mocha.check!(second, web(locked, 'sesame'));
+    await expect(mocha.check!(new URL('#gone.rar', url), web({ isFolder: true }))).rejects.toThrow('File not found');
+    await expect(mocha.check!(url, web({ ...share, passwordProtected: true }, 'nope'))).rejects.toThrow('Wrong password');
+    await expect(mocha.check!(url, web({ ...share, status: 'finalizing' }))).rejects.toThrow(SiteWait);
+    await expect(mocha.check!(url, web({ ...share, dmcaLocked: true }))).rejects.toThrow('blocked');
+    await expect(mocha.check!(url, web({ error: 'Share link has expired' }))).rejects.toThrow('Mocha says: Share link has expired');
   });
 
   it('gets past Cloudflare with FlareSolverr, through the same route', async () => {

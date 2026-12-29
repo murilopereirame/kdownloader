@@ -752,7 +752,8 @@ export class Downloads {
   async #pageOptions(row: FileRow, signal: AbortSignal, width: number, height: number) {
     return {
       url: row.url,
-      buttons: this.sites.for(row.url)!.buttons,
+      buttons: this.sites.buttons(row.url),
+      password: row.link_password ?? '',
       proxy: await this.network.browserProxyFor(row.route_id),
       width,
       height,
