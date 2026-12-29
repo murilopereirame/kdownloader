@@ -21,6 +21,7 @@
 - Accounts, each with their own list and folder.
 - Webhooks that tell you when a download needs a captcha or a password, finishes or fails.
 - Links from Google Drive, MediaFire, Gofile, Rootz, 1fichier, VikingFile, DataNodes, AkiraBox and Mocha. Folders work for the first three and Mocha.
+- Short links and pages that send you on by themselves are followed, until they lead to one of these sites or to a file.
 - Pages behind a Cloudflare check are opened with [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr). When a site asks for a captcha, you solve it inside the app, in a browser that uses the same route as the download.
 
 **Not there yet**

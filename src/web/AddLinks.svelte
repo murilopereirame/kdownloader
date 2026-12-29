@@ -157,7 +157,7 @@
             </Table.Row>
           </Table.Header>
           <Table.Body>
-            {#each links as link (link.url)}
+            {#each links as link (`${link.routeId} ${link.url}`)}
               <Table.Row>
                 <Table.Head scope="row" class="min-w-48 px-3 py-2 wrap-anywhere whitespace-normal">{link.name}</Table.Head>
                 <Table.Cell class="px-3">{link.host}</Table.Cell>
